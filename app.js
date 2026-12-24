@@ -307,7 +307,7 @@
         if (id === b && subjAns != null && subjAns !== '__skip' && Math.random() < 0.55) v = subjAns; // a lucky guess
         else v = q.o ? Math.floor(Math.random() * q.o.length) : BOT_WORDS[Math.floor(Math.random() * BOT_WORDS.length)];
         hostHandle(id, { t: 'answer', round: H.round, v });
-      }, (id === b ? 1600 : 700) + Math.random() * 1200);
+      }, (id === b ? 900 : 600) + Math.random() * 1000);
     }
   }
   function addBot(partnerOf) {
