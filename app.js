@@ -206,14 +206,14 @@
 
   function scoresOf(st) {
     const out = {};
-    for (const c of couplesOf(st)) out[ckey(c)] = { c, pts: 0, sync: 0, n: 0, bonus: 0, by: { [c[0]]: 0, [c[1]]: 0 } };
+    for (const c of couplesOf(st)) out[ckey(c)] = { c, pts: 0, sync: 0, n: 0, bonus: 0, by: { [c[0]]: 0, [c[1]]: 0 }, cnt: { [c[0]]: 0, [c[1]]: 0 } };
     st.log.forEach(L => {
       if (!L) return;
       for (const r of L.res) {
         const sp = spouseOf(st, r.b); if (!sp) continue;
         const o = out[ckey([r.b, sp])]; if (!o) continue;
         o.pts += r.pts;
-        if (r.bonus) o.bonus += r.pts; else { o.sync += r.pts; o.n += 1; o.by[r.b] = (o.by[r.b] || 0) + r.pts; }
+        if (r.bonus) o.bonus += r.pts; else { o.sync += r.pts; o.n += 1; o.by[r.b] = (o.by[r.b] || 0) + r.pts; o.cnt[r.b] = (o.cnt[r.b] || 0) + 1; }
       }
     });
     return Object.values(out);
@@ -416,7 +416,7 @@
         '<input id="co" type="text" maxlength="200" placeholder="Choices, split by commas (leave blank to type answers)"><div class="gap"></div>' +
         '<button class="btn" data-a="addq">Add question</button><ul id="lv-custom"></ul></div>' : '<div class="card" id="lv-settings"></div>') +
       '<div id="lv-start"></div>' +
-      '<button class="ghost btn" data-a="leave">Leave room</button>';
+      '<button class="ghost btn" data-a="leave" style="color:#fff">Leave room</button>';
   }
 
   function qPage() {
@@ -466,7 +466,7 @@
     if (mine) {
       const pct = mine.n ? Math.round(mine.sync / mine.n * 100) : 0;
       top = '<div class="card" style="text-align:center">' + art('trophy', 120, 'mid') + '<div class="small">' + esc(nameOf(mine.c[0])) + ' and ' + esc(nameOf(mine.c[1])) + '</div><div class="big">' + pct + '%</div><div class="title">' + titleFor(pct) + '</div>' +
-        '<p class="small" style="margin:4px 0 0">' + mine.c.map(id => esc(nameOf(id)) + ' guessed ' + fmt(mine.by[id] || 0) + ' of ' + (mine.n / 2)).join(' · ') + (mine.bonus ? '<br>Bonus rounds: +' + fmt(mine.bonus) + ' points' : '') + '</p></div>';
+        '<p class="small" style="margin:4px 0 0">' + mine.c.map(id => esc(nameOf(id)) + ' guessed ' + fmt(mine.by[id] || 0) + ' of ' + ((mine.cnt && mine.cnt[id]) || 0)).join(' · ') + (mine.bonus ? '<br>Bonus rounds: +' + fmt(mine.bonus) + ' points' : '') + '</p></div>';
     }
     const board = sc.length > 1 ? '<div class="card board"><h3>Final standings</h3>' + boardHtml(sc) + '</div>' : '';
     return top + board + '<div class="card"><h3 style="margin-bottom:8px">The ones you missed</h3><div id="lv-miss"></div></div>' +
