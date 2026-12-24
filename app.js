@@ -222,7 +222,7 @@
     const open = () => {
       S.conn = 'wait'; status();
       peer = new Peer(hubId(code), { debug: 0 });
-      peer.on('open', () => { tries = 0; S.conn = 'ok'; status(); });
+      peer.on('open', () => { tries = 0; S.conn = 'ok'; status(); if (/[?&]bot=1/.test(location.search) && !startHost.bot) { startHost.bot = 1; startBot(code); } });
       peer.on('connection', c => {
         c.on('data', m => {
           if (!m || typeof m !== 'object') return;
@@ -246,6 +246,22 @@
       peer.on('disconnected', () => { S.conn = 'wait'; status(); setTimeout(() => { try { if (peer && peer.disconnected && !peer.destroyed) peer.reconnect(); } catch (e) { } }, 1000); });
     };
     open();
+  }
+
+
+  // Test helper: ?bot=1 on the host adds a pretend spouse that connects over the real network and answers at random.
+  function startBot(code) {
+    const bp = new Peer({ debug: 0 }), bid = 'pbot' + rid(5);
+    bp.on('open', () => {
+      const c = bp.connect(hubId(code), { serialization: 'json', reliable: true });
+      let last = '';
+      c.on('open', () => { c.send({ t: 'hello', pid: bid, name: 'Test bot' }); });
+      c.on('data', m => {
+        if (!m || m.t !== 'state') return; const s = m.s;
+        if (s.phase === 'lobby' && !s.players[bid].partner) c.send({ t: 'pair', to: me.pid });
+        if (s.phase === 'q' && last !== s.round + s.q.t && !s.done.includes(bid)) { last = s.round + s.q.t; setTimeout(() => c.send({ t: 'answer', round: s.round, v: s.q.o ? Math.floor(Math.random() * s.q.o.length) : 'pizza' }), 600); }
+      });
+    });
   }
 
   // ---------- guest ----------
@@ -498,7 +514,7 @@
     const b = e.target.closest('[data-a]'); if (!b || b.tagName === 'SELECT') return;
     const a = b.dataset.a, p = S.pub;
     switch (a) {
-      case 'create': if (!needName()) return; history.replaceState(null, '', location.pathname); startHost(rid(4), false); break;
+      case 'create': if (!needName()) return; if (!/bot=1/.test(location.search)) history.replaceState(null, '', location.pathname); startHost(rid(4), false); break;
       case 'join': {
         if (!needName()) return;
         const code = ($('#cd').value || '').toUpperCase().replace(/[^A-Z]/g, '');
