@@ -298,6 +298,7 @@
     const q = H.deck[H.round]; if (!q) return;
     for (const { a, b } of pairsFor(H, H.round, q.bonus)) for (const id of [a, b]) {
       const p = H.players[id]; if (!p || !p.bot || id in H.answers) continue;
+      if (id === b && !(a in H.answers)) continue; // wait for the person they're guessing about
       const key = id + '|' + H.round + '|' + q.t; if (botTimers[key]) continue;
       botTimers[key] = setTimeout(() => {
         if (!H || H.phase !== 'q' || H.deck[H.round] !== q || id in H.answers) return;
