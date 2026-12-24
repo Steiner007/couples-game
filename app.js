@@ -224,6 +224,7 @@
       peer = new Peer(hubId(code), { debug: 0 });
       peer.on('open', () => { tries = 0; S.conn = 'ok'; status(); if (/[?&]bot=1/.test(location.search) && !startHost.bot) { startHost.bot = 1; startBot(code); } });
       peer.on('connection', c => {
+        if (/[?&]bot=1/.test(location.search)) { const d = document.getElementById('botlog'); if (d) d.textContent += 'host: incoming connection\n'; c.on('iceStateChanged', st => { const d = document.getElementById('botlog'); if (d) d.textContent += 'host ice: ' + st + '\n'; }); }
         c.on('data', m => {
           if (!m || typeof m !== 'object') return;
           if (m.t === 'hello' && typeof m.pid === 'string') {
@@ -252,10 +253,16 @@
   // Test helper: ?bot=1 on the host adds a pretend spouse that connects over the real network and answers at random.
   function startBot(code) {
     const bp = new Peer({ debug: 0 }), bid = 'pbot' + rid(5);
+    const log = t => { const d = document.getElementById('botlog') || document.body.appendChild(Object.assign(document.createElement('pre'), { id: 'botlog', style: 'color:#fff;font-size:12px;white-space:pre-wrap' })); d.textContent += t + '\n'; };
+    log('bot: starting');
+    bp.on('error', e => log('bot error: ' + (e && e.type) + ' ' + (e && e.message)));
+    bp.on('open', id => { log('bot: peer open ' + id); });
     bp.on('open', () => {
       const c = bp.connect(hubId(code), { serialization: 'json', reliable: true });
       let last = '';
-      c.on('open', () => { c.send({ t: 'hello', pid: bid, name: 'Test bot' }); });
+      c.on('open', () => { log('bot: connected to host'); c.send({ t: 'hello', pid: bid, name: 'Test bot' }); });
+      c.on('error', e => log('bot conn error: ' + (e && e.type) + ' ' + (e && e.message)));
+      c.on('iceStateChanged', st => log('bot ice: ' + st));
       c.on('data', m => {
         if (!m || m.t !== 'state') return; const s = m.s;
         if (s.phase === 'lobby' && !s.players[bid].partner) c.send({ t: 'pair', to: me.pid });
