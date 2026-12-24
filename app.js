@@ -14,6 +14,9 @@
   const rid = n => { const a = 'ABCDEFGHJKMNPQRSTUVWXYZ'; let s = ''; for (let i = 0; i < n; i++) s += a[Math.floor(Math.random() * a.length)]; return s; };
   const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
   const COLORS = ['#c81d5d', '#7b3fe4', '#1b8a6b', '#e2711d', '#2667c9', '#b5179e', '#8a5a00', '#0f7c99'];
+  const A = window.ART || {};
+  const art = (k, size, cls) => A[k] ? '<div class="art ' + (cls || '') + '" style="width:' + size + 'px;height:' + size + 'px">' + A[k] + '</div>' : '';
+  const standalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
   const LV = Object.fromEntries(window.LEVELS.map(l => [l[0], l]));
   const LV_ORDER = window.LEVELS.map(l => l[0]);
   const BANK = window.QUESTIONS.map((q, i) => ({ id: 'b' + i, t: q[1], o: q[2] ? q[2].split('|') : null, l: window.CAT_LEVEL[q[0]] }));
@@ -398,12 +401,12 @@
       (code ? '' : '<button class="btn pri" data-a="create">Create a room</button><div class="or">or join one</div>') +
       '<label for="cd">Room code</label><div class="row"><input id="cd" type="text" maxlength="4" autocapitalize="characters" autocomplete="off" value="' + esc(code) + '" placeholder="ABCD" style="text-transform:uppercase;letter-spacing:.15em;font-weight:800"><button class="' + (code ? 'pri' : 'hot') + '" data-a="join" style="flex:0 0 auto">Join</button></div>' +
       (code ? '<div class="gap"></div><button class="ghost btn" data-a="create">Create my own room instead</button>' : '') +
-      '</div>';
+      '</div>' + (standalone() ? '' : '<button class="ghost btn" data-a="install" style="color:#fff">Put it on your Home Screen</button>');
   }
 
   function lobbyPage() {
     const host = S.role === 'host';
-    return '<div class="card" style="text-align:center"><div class="small">Room code</div><div class="code">' + esc(S.code) + '</div>' +
+    return '<div class="card" style="text-align:center">' + art('lobby', 96, 'mid') + '<div class="small">Room code</div><div class="code">' + esc(S.code) + '</div>' +
       '<div class="row"><button class="hot" data-a="invite">Send invite link</button><button data-a="copycode">Copy code</button></div>' +
       '<p class="small" style="margin:10px 0 0">Everyone opens the link on their own phone and types their name.</p></div>' +
       '<div class="card"><h3 style="margin-bottom:6px">Players</h3><div id="lv-players"></div></div>' +
@@ -420,7 +423,8 @@
     const p = S.pub, q = p.q, pr = myPair();
     const lvName = q.bonus ? 'Bonus: mixed couples, 2 points' : q.l === 'yours' ? 'Your question' : (LV[q.l] ? LV[q.l][1] : '');
     const head = '<div class="prog"><i style="width:' + Math.round(p.round / p.total * 100) + '%"></i></div>';
-    const tag = '<span class="lvtag' + (q.l === 'spicy' || q.bonus ? ' spicy' : '') + '">Question ' + (p.round + 1) + ' of ' + p.total + ' · ' + esc(lvName) + '</span>';
+    const qart = art(q.bonus ? 'bonus' : (A[q.l] ? q.l : 'easy'), 88, 'mid');
+    const tag = qart + '<span class="lvtag' + (q.l === 'spicy' || q.bonus ? ' spicy' : '') + '">Question ' + (p.round + 1) + ' of ' + p.total + ' · ' + esc(lvName) + '</span>';
     if (q.l === 'spicy' && !S.gateOk) {
       return head + '<div class="card qcard">' + tag + '<div class="qtext">This one\'s spicy</div><p class="small">Spicy questions are for married adults 18 and older.</p>' +
         '<div class="opts"><button class="btn hot" data-a="adult">I\'m 18 or older, show it</button><button class="btn" data-a="skipme">Skip it for me</button></div></div>' + hostBar();
@@ -433,7 +437,7 @@
       : (isSub ? 'Answer about yourself. ' + esc(nameOf(b)) + ' is guessing.' : 'Your guess. ' + esc(nameOf(a)) + ' is answering this:');
     let body;
     if (sent) {
-      body = '<div class="locked">Locked in</div><p class="small" style="text-align:center;margin:0 0 4px">Waiting on everyone else</p><div class="wait" id="lv-wait"></div><div class="gap"></div><button class="ghost btn" data-a="change">Change my answer</button>';
+      body = art('lock', 72, 'mid') + '<div class="locked">Locked in</div><p class="small" style="text-align:center;margin:0 0 4px">Waiting on everyone else</p><div class="wait" id="lv-wait"></div><div class="gap"></div><button class="ghost btn" data-a="change">Change my answer</button>';
     } else if (q.o) {
       body = '<div class="opts">' + q.o.map((o, i) => '<button class="opt' + (S.pick === i ? ' on' : '') + '" data-a="pick" data-i="' + i + '">' + fill(o, a, b) + '</button>').join('') + '</div>' +
         '<div class="gap"></div><button class="btn pri" data-a="lock" id="lockb"' + (S.pick == null ? ' disabled' : '') + '>Lock it in</button><div class="wait" id="lv-wait"></div>';
@@ -449,7 +453,7 @@
   function revealPage() {
     const p = S.pub;
     return '<div class="prog"><i style="width:' + Math.round((p.round + 1) / p.total * 100) + '%"></i></div>' +
-      '<div class="card"><span class="lvtag">Question ' + (p.round + 1) + ' of ' + p.total + '</span><div class="qtext" id="rv-q" style="font-size:24px"></div><div class="gap"></div><div id="lv-res"></div></div>' +
+      '<div class="card" style="text-align:center"><div id="rv-art"></div><span class="lvtag">Question ' + (p.round + 1) + ' of ' + p.total + '</span><div class="qtext" id="rv-q" style="font-size:24px"></div><div class="gap"></div><div id="lv-res"></div></div>' +
       '<div class="card board"><h3>Scores</h3><div id="lv-board"></div></div>' +
       (S.role === 'host' ? '<button class="btn pri" data-a="next">' + (p.round + 1 >= p.total ? 'See final scores' : 'Next question') + '</button>' : '<p class="small" style="text-align:center;color:#fff">The host moves to the next question.</p>');
   }
@@ -461,7 +465,7 @@
     let top = '';
     if (mine) {
       const pct = mine.n ? Math.round(mine.sync / mine.n * 100) : 0;
-      top = '<div class="card" style="text-align:center"><div class="small">' + esc(nameOf(mine.c[0])) + ' and ' + esc(nameOf(mine.c[1])) + '</div><div class="big">' + pct + '%</div><div class="title">' + titleFor(pct) + '</div>' +
+      top = '<div class="card" style="text-align:center">' + art('trophy', 120, 'mid') + '<div class="small">' + esc(nameOf(mine.c[0])) + ' and ' + esc(nameOf(mine.c[1])) + '</div><div class="big">' + pct + '%</div><div class="title">' + titleFor(pct) + '</div>' +
         '<p class="small" style="margin:4px 0 0">' + mine.c.map(id => esc(nameOf(id)) + ' guessed ' + fmt(mine.by[id] || 0) + ' of ' + (mine.n / 2)).join(' · ') + (mine.bonus ? '<br>Bonus rounds: +' + fmt(mine.bonus) + ' points' : '') + '</p></div>';
     }
     const board = sc.length > 1 ? '<div class="card board"><h3>Final standings</h3>' + boardHtml(sc) + '</div>' : '';
@@ -490,7 +494,7 @@
       const st = p.settings;
       if (S.role === 'host') {
         $('#lv-settings').innerHTML = '<h3>Question levels</h3><p class="small" style="margin:4px 0 10px">Pick any mix.</p><div class="lv">' +
-          window.LEVELS.map(l => '<button data-a="lvl" data-l="' + l[0] + '" class="' + (st.lv[l[0]] ? 'on' : '') + '"><span class="box">' + (st.lv[l[0]] ? '✓' : '') + '</span><span><b>' + esc(l[1]) + '</b><span class="d">' + esc(l[2]) + '</span></span></button>').join('') + '</div>' +
+          window.LEVELS.map(l => '<button data-a="lvl" data-l="' + l[0] + '" class="' + (st.lv[l[0]] ? 'on' : '') + '">' + (A[l[0]] ? '<span class="lvart">' + A[l[0]] + '</span>' : '') + '<span style="flex:1"><b>' + esc(l[1]) + '</b><span class="d">' + esc(l[2]) + '</span></span><span class="box">' + (st.lv[l[0]] ? '✓' : '') + '</span></button>').join('') + '</div>' +
           '<div class="gap"></div><label>Order</label><div class="chips"><button class="chip' + (st.ramp ? ' on' : '') + '" data-a="ramp" data-v="1">Start easy, then ramp up</button><button class="chip' + (!st.ramp ? ' on' : '') + '" data-a="ramp" data-v="0">Mix them all</button></div>' +
           (couplesOf(p).length >= 2 ? '<div class="gap"></div><label>Mixed couples bonus</label><div class="chips"><button class="chip' + (st.mix ? ' on' : '') + '" data-a="mix" data-v="1">On: every 4th question you guess for someone else\'s spouse</button><button class="chip' + (!st.mix ? ' on' : '') + '" data-a="mix" data-v="0">Off</button></div>' : '') + '<div class="gap"></div><label>Questions each</label><div class="chips">' + [3, 5, 8, 10].map(n => '<button class="chip' + (st.per === n ? ' on' : '') + '" data-a="per" data-v="' + n + '">' + n + ' each (' + n * 2 + ' total)</button>').join('') + '</div>';
         $('#lv-custom').innerHTML = p.custom.map(c => '<li><span>' + esc(c.t) + (c.o ? ' <span class="small">(' + esc(c.o.join(', ')) + ')</span>' : '') + '</span><button data-a="delq" data-id="' + esc(c.id) + '">Remove</button></li>').join('');
@@ -507,12 +511,14 @@
     } else if (k.startsWith('reveal') && p.res) {
       const q = p.res.q;
       const rq = $('#rv-q'); if (rq) rq.innerHTML = esc(q.t.replace(/\{A\}/g, 'you').replace(/\{B\}/g, 'your spouse'));
+      const mine = p.res.res.find(r => r.a === me.pid || r.b === me.pid), ra = $('#rv-art');
+      if (ra) ra.innerHTML = mine ? art(mine.pts > 0 ? 'match' : 'miss', 110, 'mid') + '<div class="title" style="margin:0 0 10px">' + (mine.pts >= (mine.mult || 1) ? 'You read their mind!' : mine.pts > 0 ? 'So close' : 'Not this time') + '</div>' : '';
       $('#lv-res').innerHTML = (q.bonus ? '<p class="small" style="margin:0 0 10px;font-weight:800;color:var(--pink)">Bonus round: everyone guessed for someone else\'s spouse. 2 points each.</p>' : '') + p.res.res.map(r => {
         const hit = r.pts > 0, mineSub = r.a === me.pid;
         const m = r.mult || 1, tag = r.pts === m ? 'Got it +' + m : r.pts > 0 ? 'Close +' + fmt(r.pts) : 'Missed';
         const vd = r.typed && (mineSub || S.role === 'host') && r.ans != null && r.guess != null && r.ans !== '__skip' && r.guess !== '__skip'
           ? '<div class="small" style="margin-top:10px">' + (mineSub ? 'You' : esc(nameOf(r.a))) + ' decide' + (mineSub ? '' : 's') + ': did ' + esc(nameOf(r.b)) + ' get it?</div><div class="vd">' + [[1, 'Got it'], [0.5, 'Close'], [0, 'Nope']].map(([v, t]) => '<button class="' + (r.pts === v * m ? 'on' : '') + '" data-a="verdict" data-v="' + v + '" data-s="' + esc(r.a) + '">' + t + '</button>').join('') + '</div>' : '';
-        return '<div class="res' + (hit ? ' hit' : '') + '"><div class="h"><span class="couple">' + av(r.a) + av(r.b) + '</span><span class="tag">' + tag + '</span></div>' +
+        return '<div class="res' + (hit ? ' hit' : '') + '"><div class="h"><span class="couple">' + av(r.a) + av(r.b) + '</span><span class="couple">' + art(hit ? 'match' : 'miss', 40) + '<span class="tag">' + tag + '</span></span></div>' +
           '<div class="ab"><div><small>' + esc(nameOf(r.a)) + ' said</small><b>' + showAns(q, r.ans, r.a, r.b) + '</b></div><div><small>' + esc(nameOf(r.b)) + ' guessed</small><b>' + showAns(q, r.guess, r.a, r.b) + '</b></div></div>' + vd + '</div>';
       }).join('');
       $('#lv-board').innerHTML = boardHtml([...p.scores].sort((x, y) => y.pts - x.pts));
@@ -590,6 +596,7 @@
       case 'next': send({ t: 'next' }); break;
       case 'again': send({ t: 'again' }); break;
       case 'endgame': send({ t: 'endgame' }); break;
+      case 'install': installHelp(); break;
     }
   });
   document.addEventListener('change', e => { if (e.target.matches('select[data-a=pair]')) send({ t: 'pair', to: e.target.value || null }); });
@@ -602,6 +609,15 @@
     if (e.key === 'Enter' && e.target.id === 'nm' && !S.role) { e.preventDefault(); const j = new URLSearchParams(location.search).get('room'); $(j ? '[data-a=join]' : '[data-a=create]').click(); }
   });
 
+  function installHelp() {
+    const m = document.createElement('div'); m.className = 'modal';
+    m.innerHTML = '<div class="card"><h3>Add it to your Home Screen</h3><ol style="padding-left:20px;margin:10px 0">' +
+      '<li>Tap the <b>Share</b> button (the square with an arrow, at the top in Chrome or the bottom in Safari).</li>' +
+      '<li>Scroll down and tap <b>Add to Home Screen</b>.</li><li>Tap <b>Add</b>. It opens full screen like any other app.</li></ol>' +
+      '<button class="btn pri" data-g="n">Got it</button></div>';
+    m.addEventListener('click', e => { if (e.target.closest('[data-g]') || e.target === m) m.remove(); });
+    document.body.appendChild(m);
+  }
   function gate(then) {
     const m = document.createElement('div'); m.className = 'modal';
     m.innerHTML = '<div class="card"><h3>Turn on Spicy questions?</h3><p>These are flirty questions meant for married adults 18 and older. Anyone can skip one when it comes up.</p><div class="opts"><button class="btn hot" data-g="y">I\'m 18 or older, turn them on</button><button class="btn" data-g="n">Cancel</button></div></div>';
