@@ -210,6 +210,7 @@
     S.pub = pub; render();
     const msg = { t: 'state', s: pub };
     for (const c of conns.values()) { try { if (c.open) c.send(msg); } catch (e) { } }
+    if (hostPublish.hook) hostPublish.hook(pub);
   }
 
   function startHost(code, resume) {
@@ -255,12 +256,13 @@
     const bp = new Peer({ debug: 0 }), bid = 'pbot' + rid(5);
     const log = t => { const d = document.getElementById('botlog') || document.body.appendChild(Object.assign(document.createElement('pre'), { id: 'botlog', style: 'color:#fff;font-size:12px;white-space:pre-wrap' })); d.textContent += t + '\n'; };
     log('bot: starting');
+    setTimeout(() => { if (!startBot.net) { log('bot: network link not up, using in-page bot'); try { bp.destroy(); } catch (e) { } localBot(); } }, 8000);
     bp.on('error', e => log('bot error: ' + (e && e.type) + ' ' + (e && e.message)));
     bp.on('open', id => { log('bot: peer open ' + id); });
     bp.on('open', () => {
       const c = bp.connect(hubId(code), { serialization: 'json', reliable: true });
       let last = '';
-      c.on('open', () => { log('bot: connected to host'); c.send({ t: 'hello', pid: bid, name: 'Test bot' }); });
+      c.on('open', () => { startBot.net = 1; log('bot: connected to host'); c.send({ t: 'hello', pid: bid, name: 'Test bot' }); });
       c.on('error', e => log('bot conn error: ' + (e && e.type) + ' ' + (e && e.message)));
       c.on('iceStateChanged', st => log('bot ice: ' + st));
       c.on('data', m => {
@@ -269,6 +271,16 @@
         if (s.phase === 'q' && last !== s.round + s.q.t && !s.done.includes(bid)) { last = s.round + s.q.t; setTimeout(() => c.send({ t: 'answer', round: s.round, v: s.q.o ? Math.floor(Math.random() * s.q.o.length) : 'pizza' }), 600); }
       });
     });
+  }
+
+  function localBot() {
+    const bid = 'pbot' + rid(5); let last = '';
+    hostPublish.hook = s => {
+      if (!s.players[bid]) return;
+      if (s.phase === 'lobby' && !s.players[bid].partner) setTimeout(() => hostHandle(bid, { t: 'pair', to: me.pid }), 0);
+      if (s.phase === 'q' && last !== s.round + s.q.t && !s.done.includes(bid)) { last = s.round + s.q.t; setTimeout(() => hostHandle(bid, { t: 'answer', round: s.round, v: s.q.o ? Math.floor(Math.random() * s.q.o.length) : 'pizza' }), 600); }
+    };
+    hostHandle(bid, { t: 'hello', name: 'Test bot' });
   }
 
   // ---------- guest ----------
@@ -290,8 +302,8 @@
     if (hubConn && hubConn.open) return;
     const c = peer.connect(hubId(S.code), { serialization: 'json', reliable: true });
     hubConn = c; let opened = false;
-    const t = setTimeout(() => { if (!opened && hubConn === c) { try { c.close(); } catch (e) { } hubConn = null; connectHub(); } }, 9000);
-    c.on('open', () => { opened = true; clearTimeout(t); S.conn = 'ok'; S.joinTries = 0; status(); c.send({ t: 'hello', pid: me.pid, name: me.name }); });
+    const t = setTimeout(() => { if (!opened && hubConn === c) { try { c.close(); } catch (e) { } hubConn = null; S.slow = (S.slow || 0) + 1; render(); connectHub(); } }, 9000);
+    c.on('open', () => { opened = true; clearTimeout(t); S.conn = 'ok'; S.joinTries = 0; S.slow = 0; status(); c.send({ t: 'hello', pid: me.pid, name: me.name }); });
     c.on('data', m => { if (m && m.t === 'state' && m.s) { S.pub = m.s; render(); } });
     const gone = () => { clearTimeout(t); if (hubConn !== c) return; hubConn = null; S.conn = 'wait'; status(); if (S.role === 'guest') { clearTimeout(retryT); retryT = setTimeout(connectHub, 1500); } };
     c.on('close', gone); c.on('error', gone);
@@ -451,7 +463,7 @@
 
   function live() {
     const p = S.pub, k = S.lastKey || '';
-    if (k === 'joining') { const j = $('#jn'); if (j) j.textContent = S.joinTries > 3 ? 'Can\'t find room ' + S.code + ' yet. Check the code, and make sure the host\'s phone is open to the game.' : 'Hang tight.'; return; }
+    if (k === 'joining') { const j = $('#jn'); if (j) j.textContent = S.joinTries > 3 ? 'Can\'t find room ' + S.code + ' yet. Check the code, and make sure the host\'s phone is open to the game.' : S.slow ? 'Found the room, still linking up. If this keeps going, put both phones on the same Wi-Fi.' : 'Hang tight.'; return; }
     if (!p) return;
     if (k === 'lobby') {
       const ids = Object.keys(p.players).sort((x, y) => p.players[x].order - p.players[y].order);
