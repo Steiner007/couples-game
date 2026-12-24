@@ -30,7 +30,7 @@
 
   // ---------- host: the game itself ----------
   let H = null; const conns = new Map();
-  const freshHost = code => ({ code, phase: 'lobby', seq: 0, players: {}, settings: { lv: { easy: true, play: true, spicy: false, deep: true }, ramp: true, per: 5 }, custom: [], deck: [], round: 0, answers: {}, log: [] });
+  const freshHost = code => ({ code, phase: 'lobby', seq: 0, players: {}, settings: { lv: { easy: true, play: true, spicy: false, deep: true }, ramp: true, per: 5, mix: true }, custom: [], deck: [], round: 0, answers: {}, log: [] });
   const saveHost = () => { if (H) ls.set('rmm_host_' + H.code, H); };
 
   function couplesOf(st) {
@@ -43,6 +43,14 @@
   }
   const subjectOf = (c, round) => round % 2 === 0 ? c : [c[1], c[0]];
   const ckey = c => [c[0], c[1]].sort().join('|');
+  // Who answers and who guesses this round. Normal rounds: each couple's subject and their spouse.
+  // Mixed-couples bonus rounds: each subject is guessed by the spouse from the next couple over.
+  function pairsFor(st, round, bonus) {
+    const cs = couplesOf(st).map(c => subjectOf(c, round));
+    if (!bonus || cs.length < 2) return cs.map(([a, b]) => ({ a, b }));
+    return cs.map(([a], i) => ({ a, b: cs[(i + 1) % cs.length][1] }));
+  }
+  const spouseOf = (st, id) => { const p = st.players[id]; return p && p.partner; };
 
   function buildDeck() {
     const used = new Set(ls.get('rmm_used', []));
@@ -64,7 +72,17 @@
     const cu = custom.slice(0, nCustom);
     if (H.settings.ramp) { cu.forEach(c => deck.splice(Math.floor(Math.random() * (deck.length + 1)), 0, c)); }
     else { deck = shuffle([...deck, ...cu]); }
-    H.deck = deck.slice(0, total);
+    deck = deck.slice(0, total);
+    if (H.settings.mix && couplesOf(H).length >= 2 && total >= 4) {
+      const inDeck = new Set(deck.map(q => q.id));
+      const lv = ['easy', 'play', 'deep'].filter(l => H.settings.lv[l]);
+      const pool = shuffle(BANK.filter(q => (lv.length ? lv : ['easy', 'play']).includes(q.l) && !inDeck.has(q.id)));
+      const bonus = [...pool.filter(q => !used.has(q.id)), ...pool.filter(q => used.has(q.id))].slice(0, Math.floor(total / 4)).map(q => Object.assign({}, q, { bonus: true }));
+      const out = [];
+      deck.forEach((q, i) => { out.push(q); if ((i + 1) % 4 === 0 && bonus.length) out.push(bonus.shift()); });
+      deck = out;
+    }
+    H.deck = deck;
   }
   function markUsed(q) { if (!q || q.l === 'yours') return; const u = ls.get('rmm_used', []); if (!u.includes(q.id)) { u.push(q.id); ls.set('rmm_used', u.slice(-400)); } }
 
@@ -81,12 +99,12 @@
   function activeIds() { return couplesOf(H).flat(); }
   function doReveal() {
     const q = H.deck[H.round];
-    const res = couplesOf(H).map(c => {
-      const [a, b] = subjectOf(c, H.round);
+    const mult = q.bonus ? 2 : 1;
+    const res = pairsFor(H, H.round, q.bonus).map(({ a, b }) => {
       const ans = H.answers[a], guess = H.answers[b];
       let pts = 0;
-      if (ans != null && guess != null && ans !== '__skip' && guess !== '__skip') pts = q.o ? (ans === guess ? 1 : 0) : autoMatch(ans, guess);
-      return { a, b, ans: ans == null ? null : ans, guess: guess == null ? null : guess, pts, typed: !q.o };
+      if (ans != null && guess != null && ans !== '__skip' && guess !== '__skip') pts = (q.o ? (ans === guess ? 1 : 0) : autoMatch(ans, guess)) * mult;
+      return { a, b, ans: ans == null ? null : ans, guess: guess == null ? null : guess, pts, typed: !q.o, mult, bonus: !!q.bonus };
     });
     H.log[H.round] = { q, res };
     H.phase = 'reveal';
@@ -120,6 +138,7 @@
         const s = m.s || {};
         if (s.lv) for (const k of LV_ORDER) if (k in s.lv) H.settings.lv[k] = !!s.lv[k];
         if ('ramp' in s) H.settings.ramp = !!s.ramp;
+        if ('mix' in s) H.settings.mix = !!s.mix;
         if ([3, 5, 8, 10].includes(s.per)) H.settings.per = s.per;
         break;
       }
@@ -166,7 +185,7 @@
         const L = H.log[H.round];
         if (H.phase !== 'reveal' || !L || m.round !== H.round) break;
         const r = L.res.find(x => x.a === pid || (isHost && x.a === m.a));
-        if (r && r.typed && [0, 0.5, 1].includes(m.pts) && (r.a === pid || isHost)) r.pts = m.pts;
+        if (r && r.typed && [0, 0.5, 1].includes(m.pts) && (r.a === pid || isHost)) r.pts = m.pts * (r.mult || 1);
         break;
       }
       case 'next': {
@@ -183,10 +202,15 @@
 
   function scoresOf(st) {
     const out = {};
-    for (const c of couplesOf(st)) out[ckey(c)] = { c, pts: 0, n: 0, by: { [c[0]]: 0, [c[1]]: 0 } };
+    for (const c of couplesOf(st)) out[ckey(c)] = { c, pts: 0, sync: 0, n: 0, bonus: 0, by: { [c[0]]: 0, [c[1]]: 0 } };
     st.log.forEach(L => {
       if (!L) return;
-      for (const r of L.res) { const k = ckey([r.a, r.b]); if (!out[k]) continue; out[k].pts += r.pts; out[k].n += 1; out[k].by[r.b] = (out[k].by[r.b] || 0) + r.pts; }
+      for (const r of L.res) {
+        const sp = spouseOf(st, r.b); if (!sp) continue;
+        const o = out[ckey([r.b, sp])]; if (!o) continue;
+        o.pts += r.pts;
+        if (r.bonus) o.bonus += r.pts; else { o.sync += r.pts; o.n += 1; o.by[r.b] = (o.by[r.b] || 0) + r.pts; }
+      }
     });
     return Object.values(out);
   }
@@ -197,7 +221,7 @@
       code: H.code, phase: H.phase, players: H.players, settings: H.settings,
       custom: H.custom.map(c => ({ id: c.id, t: c.t, o: c.o })),
       round: H.round, total: H.deck.length || H.settings.per * 2,
-      q: q ? { t: q.t, o: q.o, l: q.l } : null,
+      q: q ? { t: q.t, o: q.o, l: q.l, bonus: !!q.bonus } : null,
       done: Object.keys(H.answers),
       log: H.phase === 'end' ? H.log : [],
       res: H.phase === 'reveal' ? H.log[H.round] : null,
@@ -223,7 +247,7 @@
     const open = () => {
       S.conn = 'wait'; status();
       peer = new Peer(hubId(code), { debug: 0 });
-      peer.on('open', () => { tries = 0; S.conn = 'ok'; status(); if (/[?&]bot=1/.test(location.search) && !startHost.bot) { startHost.bot = 1; localBot(); } });
+      peer.on('open', () => { tries = 0; S.conn = 'ok'; status(); { const bm = location.search.match(/[?&]bot=(\d)/); if (bm && !startHost.bot) { startHost.bot = 1; localBot(+bm[1]); } } });
       peer.on('connection', c => {
         c.on('data', m => {
           if (!m || typeof m !== 'object') return;
@@ -250,15 +274,22 @@
   }
 
 
-  // Test helper: ?bot=1 on the host adds a pretend spouse on the same phone that answers at random.
-  function localBot() {
-    const bid = 'pbot' + rid(5); let last = '';
+  // Test helper: ?bot=N on the host adds N pretend players on the same phone (the first is your spouse) that answer at random.
+  function localBot(n) {
+    const ids = []; const last = {};
+    for (let i = 0; i < n; i++) ids.push('pbot' + i + rid(4));
     hostPublish.hook = s => {
-      if (!s.players[bid]) return;
-      if (s.phase === 'lobby' && !s.players[bid].partner) setTimeout(() => hostHandle(bid, { t: 'pair', to: me.pid }), 0);
-      if (s.phase === 'q' && last !== s.round + s.q.t && !s.done.includes(bid)) { last = s.round + s.q.t; setTimeout(() => hostHandle(bid, { t: 'answer', round: s.round, v: s.q.o ? Math.floor(Math.random() * s.q.o.length) : 'pizza' }), 600); }
+      if (s.phase === 'lobby') {
+        if (s.players[ids[0]] && !s.players[ids[0]].partner) setTimeout(() => hostHandle(ids[0], { t: 'pair', to: me.pid }), 0);
+        for (let i = 1; i + 1 < n; i += 2) if (s.players[ids[i]] && s.players[ids[i]].partner !== ids[i + 1]) setTimeout(() => hostHandle(ids[i], { t: 'pair', to: ids[i + 1] }), 0);
+      }
+      if (s.phase === 'q') for (const id of ids) {
+        if (last[id] === s.round + s.q.t || s.done.includes(id)) continue;
+        last[id] = s.round + s.q.t;
+        setTimeout(() => hostHandle(id, { t: 'answer', round: s.round, v: s.q.o ? Math.floor(Math.random() * s.q.o.length) : 'pizza' }), 500);
+      }
     };
-    hostHandle(bid, { t: 'hello', name: 'Test bot' });
+    ids.forEach((id, i) => hostHandle(id, { t: 'hello', name: 'Bot ' + (i + 1) }));
   }
 
   // ---------- guest ----------
@@ -323,6 +354,7 @@
   const av = id => '<span class="av" style="background:' + colorOf(id) + '">' + esc(nameOf(id).slice(0, 1).toUpperCase()) + '</span>';
   const fill = (t, a, b) => esc(t).replace(/\{A\}/g, esc(nameOf(a))).replace(/\{B\}/g, esc(nameOf(b)));
   const fmt = n => (n % 1 ? (Math.floor(n) ? Math.floor(n) : '') + '½' : String(n));
+  const myPair = () => { const p = S.pub; if (!p || !p.q) return null; return pairsFor(p, p.round, p.q.bonus).find(x => x.a === me.pid || x.b === me.pid) || null; };
   const myCouple = () => { const pub = S.pub; if (!pub) return null; return couplesOf(pub).find(c => c.includes(me.pid)) || null; };
 
   function viewKey() {
@@ -330,7 +362,7 @@
     if (!S.role) return 'home';
     if (!p) return 'joining';
     if (p.phase === 'lobby') return 'lobby';
-    if (p.phase === 'q') { const c = myCouple(); const sub = c ? subjectOf(c, p.round)[0] === me.pid : 'w'; const gate = p.q.l === 'spicy' && !S.gateOk; return ['q', p.round, p.q.t, sub, S.sentKey === qKey() || p.done.includes(me.pid), gate].join('|'); }
+    if (p.phase === 'q') { const pr = myPair(); const sub = pr ? pr.a === me.pid : 'w'; const gate = p.q.l === 'spicy' && !S.gateOk; return ['q', p.round, p.q.t, sub, S.sentKey === qKey() || p.done.includes(me.pid), gate].join('|'); }
     if (p.phase === 'reveal') return 'reveal|' + p.round;
     return 'end';
   }
@@ -384,18 +416,20 @@
   }
 
   function qPage() {
-    const p = S.pub, q = p.q, c = myCouple();
-    const lvName = q.l === 'yours' ? 'Your question' : (LV[q.l] ? LV[q.l][1] : '');
+    const p = S.pub, q = p.q, pr = myPair();
+    const lvName = q.bonus ? 'Bonus: mixed couples, 2 points' : q.l === 'yours' ? 'Your question' : (LV[q.l] ? LV[q.l][1] : '');
     const head = '<div class="prog"><i style="width:' + Math.round(p.round / p.total * 100) + '%"></i></div>';
-    const tag = '<span class="lvtag' + (q.l === 'spicy' ? ' spicy' : '') + '">Question ' + (p.round + 1) + ' of ' + p.total + ' · ' + esc(lvName) + '</span>';
+    const tag = '<span class="lvtag' + (q.l === 'spicy' || q.bonus ? ' spicy' : '') + '">Question ' + (p.round + 1) + ' of ' + p.total + ' · ' + esc(lvName) + '</span>';
     if (q.l === 'spicy' && !S.gateOk) {
       return head + '<div class="card qcard">' + tag + '<div class="qtext">This one\'s spicy</div><p class="small">Spicy questions are for married adults 18 and older.</p>' +
         '<div class="opts"><button class="btn hot" data-a="adult">I\'m 18 or older, show it</button><button class="btn" data-a="skipme">Skip it for me</button></div></div>' + hostBar();
     }
-    if (!c) return head + '<div class="card qcard">' + tag + '<div class="who">You\'re watching this one</div><div class="qtext">' + esc(q.t.replace(/\{A\}/g, 'them').replace(/\{B\}/g, 'their spouse')) + '</div><p class="small">Only married couples answer. Join a couple in the next game.</p><div class="wait" id="lv-wait"></div></div>' + hostBar();
-    const [a, b] = subjectOf(c, p.round), isSub = a === me.pid;
+    if (!pr) return head + '<div class="card qcard">' + tag + '<div class="who">You\'re watching this one</div><div class="qtext">' + esc(q.t.replace(/\{A\}/g, 'them').replace(/\{B\}/g, 'their spouse')) + '</div><p class="small">Only married couples answer. Join a couple in the next game.</p><div class="wait" id="lv-wait"></div></div>' + hostBar();
+    const a = pr.a, b = spouseOf(p, a), isSub = a === me.pid;
     const sent = S.sentKey === qKey() || p.done.includes(me.pid);
-    const who = isSub ? 'Answer about yourself. ' + esc(nameOf(b)) + ' is guessing.' : 'Your guess. ' + esc(nameOf(a)) + ' is answering this:';
+    const who = q.bonus
+      ? (isSub ? 'Answer about yourself. This time ' + esc(nameOf(pr.b)) + ' is guessing for you.' : 'Bonus! Guess what ' + esc(nameOf(a)) + ' says. ' + esc(nameOf(a)) + ' is married to ' + esc(nameOf(b)) + '.')
+      : (isSub ? 'Answer about yourself. ' + esc(nameOf(b)) + ' is guessing.' : 'Your guess. ' + esc(nameOf(a)) + ' is answering this:');
     let body;
     if (sent) {
       body = '<div class="locked">Locked in</div><p class="small" style="text-align:center;margin:0 0 4px">Waiting on everyone else</p><div class="wait" id="lv-wait"></div><div class="gap"></div><button class="ghost btn" data-a="change">Change my answer</button>';
@@ -425,9 +459,9 @@
     const mine = sc.find(s => s.c.includes(me.pid)) || sc[0];
     let top = '';
     if (mine) {
-      const pct = mine.n ? Math.round(mine.pts / mine.n * 100) : 0;
+      const pct = mine.n ? Math.round(mine.sync / mine.n * 100) : 0;
       top = '<div class="card" style="text-align:center"><div class="small">' + esc(nameOf(mine.c[0])) + ' and ' + esc(nameOf(mine.c[1])) + '</div><div class="big">' + pct + '%</div><div class="title">' + titleFor(pct) + '</div>' +
-        '<p class="small" style="margin:4px 0 0">' + mine.c.map(id => esc(nameOf(id)) + ' guessed ' + fmt(mine.by[id] || 0) + ' of ' + (mine.n / 2)).join(' · ') + '</p></div>';
+        '<p class="small" style="margin:4px 0 0">' + mine.c.map(id => esc(nameOf(id)) + ' guessed ' + fmt(mine.by[id] || 0) + ' of ' + (mine.n / 2)).join(' · ') + (mine.bonus ? '<br>Bonus rounds: +' + fmt(mine.bonus) + ' points' : '') + '</p></div>';
     }
     const board = sc.length > 1 ? '<div class="card board"><h3>Final standings</h3>' + boardHtml(sc) + '</div>' : '';
     return top + board + '<div class="card"><h3 style="margin-bottom:8px">The ones you missed</h3><div id="lv-miss"></div></div>' +
@@ -457,10 +491,10 @@
         $('#lv-settings').innerHTML = '<h3>Question levels</h3><p class="small" style="margin:4px 0 10px">Pick any mix.</p><div class="lv">' +
           window.LEVELS.map(l => '<button data-a="lvl" data-l="' + l[0] + '" class="' + (st.lv[l[0]] ? 'on' : '') + '"><span class="box">' + (st.lv[l[0]] ? '✓' : '') + '</span><span><b>' + esc(l[1]) + '</b><span class="d">' + esc(l[2]) + '</span></span></button>').join('') + '</div>' +
           '<div class="gap"></div><label>Order</label><div class="chips"><button class="chip' + (st.ramp ? ' on' : '') + '" data-a="ramp" data-v="1">Start easy, then ramp up</button><button class="chip' + (!st.ramp ? ' on' : '') + '" data-a="ramp" data-v="0">Mix them all</button></div>' +
-          '<div class="gap"></div><label>Questions each</label><div class="chips">' + [3, 5, 8, 10].map(n => '<button class="chip' + (st.per === n ? ' on' : '') + '" data-a="per" data-v="' + n + '">' + n + ' each (' + n * 2 + ' total)</button>').join('') + '</div>';
+          (couplesOf(p).length >= 2 ? '<div class="gap"></div><label>Mixed couples bonus</label><div class="chips"><button class="chip' + (st.mix ? ' on' : '') + '" data-a="mix" data-v="1">On: every 4th question you guess for someone else\'s spouse</button><button class="chip' + (!st.mix ? ' on' : '') + '" data-a="mix" data-v="0">Off</button></div>' : '') + '<div class="gap"></div><label>Questions each</label><div class="chips">' + [3, 5, 8, 10].map(n => '<button class="chip' + (st.per === n ? ' on' : '') + '" data-a="per" data-v="' + n + '">' + n + ' each (' + n * 2 + ' total)</button>').join('') + '</div>';
         $('#lv-custom').innerHTML = p.custom.map(c => '<li><span>' + esc(c.t) + (c.o ? ' <span class="small">(' + esc(c.o.join(', ')) + ')</span>' : '') + '</span><button data-a="delq" data-id="' + esc(c.id) + '">Remove</button></li>').join('');
       } else {
-        $('#lv-settings').innerHTML = '<h3>Game</h3><p style="margin:6px 0 0">' + LV_ORDER.filter(l => st.lv[l]).map(l => esc(LV[l][1])).join(', ') + ' · ' + st.per + ' questions each' + (st.ramp ? ' · starts easy' : '') + '</p>' + (st.lv.spicy ? '<p class="small" style="margin:6px 0 0">This room includes Spicy questions for married adults 18 and older. You can skip any of them.</p>' : '');
+        $('#lv-settings').innerHTML = '<h3>Game</h3><p style="margin:6px 0 0">' + LV_ORDER.filter(l => st.lv[l]).map(l => esc(LV[l][1])).join(', ') + ' · ' + st.per + ' questions each' + (st.ramp ? ' · starts easy' : '') + (st.mix && couplesOf(p).length >= 2 ? ' · mixed couples bonus' : '') + '</p>' + (st.lv.spicy ? '<p class="small" style="margin:6px 0 0">This room includes Spicy questions for married adults 18 and older. You can skip any of them.</p>' : '');
       }
       const cs = couplesOf(p), unp = ids.filter(id => !cs.flat().includes(id));
       $('#lv-start').innerHTML = S.role === 'host'
@@ -472,18 +506,18 @@
     } else if (k.startsWith('reveal') && p.res) {
       const q = p.res.q;
       const rq = $('#rv-q'); if (rq) rq.innerHTML = esc(q.t.replace(/\{A\}/g, 'you').replace(/\{B\}/g, 'your spouse'));
-      $('#lv-res').innerHTML = p.res.res.map(r => {
+      $('#lv-res').innerHTML = (q.bonus ? '<p class="small" style="margin:0 0 10px;font-weight:800;color:var(--pink)">Bonus round: everyone guessed for someone else\'s spouse. 2 points each.</p>' : '') + p.res.res.map(r => {
         const hit = r.pts > 0, mineSub = r.a === me.pid;
-        const tag = r.pts === 1 ? 'Got it +1' : r.pts === 0.5 ? 'Close +½' : 'Missed';
+        const m = r.mult || 1, tag = r.pts === m ? 'Got it +' + m : r.pts > 0 ? 'Close +' + fmt(r.pts) : 'Missed';
         const vd = r.typed && (mineSub || S.role === 'host') && r.ans != null && r.guess != null && r.ans !== '__skip' && r.guess !== '__skip'
-          ? '<div class="small" style="margin-top:10px">' + (mineSub ? 'You' : esc(nameOf(r.a))) + ' decide' + (mineSub ? '' : 's') + ': did ' + esc(nameOf(r.b)) + ' get it?</div><div class="vd">' + [[1, 'Got it'], [0.5, 'Close'], [0, 'Nope']].map(([v, t]) => '<button class="' + (r.pts === v ? 'on' : '') + '" data-a="verdict" data-v="' + v + '" data-s="' + esc(r.a) + '">' + t + '</button>').join('') + '</div>' : '';
+          ? '<div class="small" style="margin-top:10px">' + (mineSub ? 'You' : esc(nameOf(r.a))) + ' decide' + (mineSub ? '' : 's') + ': did ' + esc(nameOf(r.b)) + ' get it?</div><div class="vd">' + [[1, 'Got it'], [0.5, 'Close'], [0, 'Nope']].map(([v, t]) => '<button class="' + (r.pts === v * m ? 'on' : '') + '" data-a="verdict" data-v="' + v + '" data-s="' + esc(r.a) + '">' + t + '</button>').join('') + '</div>' : '';
         return '<div class="res' + (hit ? ' hit' : '') + '"><div class="h"><span class="couple">' + av(r.a) + av(r.b) + '</span><span class="tag">' + tag + '</span></div>' +
           '<div class="ab"><div><small>' + esc(nameOf(r.a)) + ' said</small><b>' + showAns(q, r.ans, r.a, r.b) + '</b></div><div><small>' + esc(nameOf(r.b)) + ' guessed</small><b>' + showAns(q, r.guess, r.a, r.b) + '</b></div></div>' + vd + '</div>';
       }).join('');
       $('#lv-board').innerHTML = boardHtml([...p.scores].sort((x, y) => y.pts - x.pts));
     } else if (k === 'end') {
       const c = myCouple();
-      const miss = (p.log || []).filter(Boolean).flatMap(L => L.res.filter(r => r.pts < 1 && (!c || c.includes(r.a))).map(r => ({ q: L.q, r })));
+      const miss = (p.log || []).filter(Boolean).flatMap(L => L.res.filter(r => r.pts < (r.mult || 1) && (!c || c.includes(r.a) || c.includes(r.b))).map(r => ({ q: L.q, r })));
       const m = $('#lv-miss');
       if (m) m.innerHTML = miss.length ? miss.map(({ q, r }) => '<div class="res"><div class="small" style="font-weight:800">' + fill(q.t, r.a, r.b) + '</div><div class="ab" style="margin-top:6px"><div><small>' + esc(nameOf(r.a)) + ' said</small><b>' + showAns(q, r.ans, r.a, r.b) + '</b></div><div><small>' + esc(nameOf(r.b)) + ' guessed</small><b>' + showAns(q, r.guess, r.a, r.b) + '</b></div></div></div>').join('') : '<p style="margin:0">None. Every guess was right.</p>';
     }
@@ -511,7 +545,7 @@
     const b = e.target.closest('[data-a]'); if (!b || b.tagName === 'SELECT') return;
     const a = b.dataset.a, p = S.pub;
     switch (a) {
-      case 'create': if (!needName()) return; if (!/bot=1/.test(location.search)) history.replaceState(null, '', location.pathname); startHost(rid(4), false); break;
+      case 'create': if (!needName()) return; if (!/bot=\d/.test(location.search)) history.replaceState(null, '', location.pathname); startHost(rid(4), false); break;
       case 'join': {
         if (!needName()) return;
         const code = ($('#cd').value || '').toUpperCase().replace(/[^A-Z]/g, '');
@@ -527,6 +561,7 @@
         send({ t: 'settings', s: { lv: { [l]: on } } }); break;
       }
       case 'ramp': send({ t: 'settings', s: { ramp: b.dataset.v === '1' } }); break;
+      case 'mix': send({ t: 'settings', s: { mix: b.dataset.v === '1' } }); break;
       case 'per': send({ t: 'settings', s: { per: +b.dataset.v } }); break;
       case 'addq': {
         const q = $('#cq').value.trim(); if (!q) { toast('Type a question first.'); return; }
