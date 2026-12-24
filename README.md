@@ -1,0 +1,12 @@
+# Read My Mind
+
+A couples guessing game where everyone plays on their own phone.
+
+- One person taps **Create a room** and sends the invite link or the 4-letter code.
+- Everyone joins on their own phone and picks who they're married to. One couple or several can play.
+- The same question goes to every phone. In each couple, one person answers about themselves and their spouse guesses. Then the turns flip.
+- Levels: Easy, Playful, Spicy (18+, off by default) and Deep. The host can ramp up through them or mix them, and add their own questions.
+
+Phones connect to each other through PeerJS (free, no accounts). The host's phone holds the game, so keep it open on the game while you play.
+
+PeerJS is MIT licensed; see PEERJS-LICENSE.txt.
