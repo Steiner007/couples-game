@@ -223,9 +223,8 @@
     const open = () => {
       S.conn = 'wait'; status();
       peer = new Peer(hubId(code), { debug: 0 });
-      peer.on('open', () => { tries = 0; S.conn = 'ok'; status(); if (/[?&]bot=1/.test(location.search) && !startHost.bot) { startHost.bot = 1; startBot(code); } });
+      peer.on('open', () => { tries = 0; S.conn = 'ok'; status(); if (/[?&]bot=1/.test(location.search) && !startHost.bot) { startHost.bot = 1; localBot(); } });
       peer.on('connection', c => {
-        if (/[?&]bot=1/.test(location.search)) { const d = document.getElementById('botlog'); if (d) d.textContent += 'host: incoming connection\n'; c.on('iceStateChanged', st => { const d = document.getElementById('botlog'); if (d) d.textContent += 'host ice: ' + st + '\n'; }); }
         c.on('data', m => {
           if (!m || typeof m !== 'object') return;
           if (m.t === 'hello' && typeof m.pid === 'string') {
@@ -251,28 +250,7 @@
   }
 
 
-  // Test helper: ?bot=1 on the host adds a pretend spouse that connects over the real network and answers at random.
-  function startBot(code) {
-    const bp = new Peer({ debug: 0 }), bid = 'pbot' + rid(5);
-    const log = t => { const d = document.getElementById('botlog') || document.body.appendChild(Object.assign(document.createElement('pre'), { id: 'botlog', style: 'color:#fff;font-size:12px;white-space:pre-wrap' })); d.textContent += t + '\n'; };
-    log('bot: starting');
-    setTimeout(() => { if (!startBot.net) { log('bot: network link not up, using in-page bot'); try { bp.destroy(); } catch (e) { } localBot(); } }, 8000);
-    bp.on('error', e => log('bot error: ' + (e && e.type) + ' ' + (e && e.message)));
-    bp.on('open', id => { log('bot: peer open ' + id); });
-    bp.on('open', () => {
-      const c = bp.connect(hubId(code), { serialization: 'json', reliable: true });
-      let last = '';
-      c.on('open', () => { startBot.net = 1; log('bot: connected to host'); c.send({ t: 'hello', pid: bid, name: 'Test bot' }); });
-      c.on('error', e => log('bot conn error: ' + (e && e.type) + ' ' + (e && e.message)));
-      c.on('iceStateChanged', st => log('bot ice: ' + st));
-      c.on('data', m => {
-        if (!m || m.t !== 'state') return; const s = m.s;
-        if (s.phase === 'lobby' && !s.players[bid].partner) c.send({ t: 'pair', to: me.pid });
-        if (s.phase === 'q' && last !== s.round + s.q.t && !s.done.includes(bid)) { last = s.round + s.q.t; setTimeout(() => c.send({ t: 'answer', round: s.round, v: s.q.o ? Math.floor(Math.random() * s.q.o.length) : 'pizza' }), 600); }
-      });
-    });
-  }
-
+  // Test helper: ?bot=1 on the host adds a pretend spouse on the same phone that answers at random.
   function localBot() {
     const bid = 'pbot' + rid(5); let last = '';
     hostPublish.hook = s => {
@@ -417,7 +395,7 @@
     if (!c) return head + '<div class="card qcard">' + tag + '<div class="who">You\'re watching this one</div><div class="qtext">' + esc(q.t.replace(/\{A\}/g, 'them').replace(/\{B\}/g, 'their spouse')) + '</div><p class="small">Only married couples answer. Join a couple in the next game.</p><div class="wait" id="lv-wait"></div></div>' + hostBar();
     const [a, b] = subjectOf(c, p.round), isSub = a === me.pid;
     const sent = S.sentKey === qKey() || p.done.includes(me.pid);
-    const who = isSub ? 'Answer about yourself. ' + esc(nameOf(b)) + ' is guessing.' : 'Guess what ' + esc(nameOf(a)) + ' says';
+    const who = isSub ? 'Answer about yourself. ' + esc(nameOf(b)) + ' is guessing.' : 'Your guess. ' + esc(nameOf(a)) + ' is answering this:';
     let body;
     if (sent) {
       body = '<div class="locked">Locked in</div><p class="small" style="text-align:center;margin:0 0 4px">Waiting on everyone else</p><div class="wait" id="lv-wait"></div><div class="gap"></div><button class="ghost btn" data-a="change">Change my answer</button>';
@@ -428,7 +406,7 @@
       body = '<div class="gap"></div><textarea id="ans" maxlength="120" placeholder="' + (isSub ? 'Your answer' : 'Your guess') + '">' + esc(S.draft) + '</textarea>' +
         '<div class="gap"></div><button class="btn pri" data-a="lock" id="lockb"' + (S.draft.trim() ? '' : ' disabled') + '>Lock it in</button><div class="wait" id="lv-wait"></div>';
     }
-    return head + '<div class="card qcard">' + tag + '<div class="who">' + who + '</div><div class="qtext">' + fill(q.t, a, b) + '</div>' + body + '</div>' + hostBar();
+    return head + '<div class="card qcard">' + tag + '<div class="who">' + who + '</div><div class="qtext">' + (isSub ? fill(q.t, a, b) : '“' + fill(q.t, a, b) + '”') + '</div>' + body + '</div>' + hostBar();
   }
   const hostBar = () => S.role === 'host' ? '<div class="row"><button data-a="skip">New question</button><button data-a="reveal">Reveal now</button></div>' : '';
 
