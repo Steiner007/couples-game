@@ -75,7 +75,7 @@
     deck = deck.slice(0, total);
     if (H.settings.mix && couplesOf(H).length >= 2 && total >= 4) {
       const inDeck = new Set(deck.map(q => q.id));
-      const lv = ['easy', 'play', 'deep'].filter(l => H.settings.lv[l]);
+      const lv = LV_ORDER.filter(l => H.settings.lv[l]);
       const pool = shuffle(BANK.filter(q => (lv.length ? lv : ['easy', 'play']).includes(q.l) && !inDeck.has(q.id)));
       const bonus = [...pool.filter(q => !used.has(q.id)), ...pool.filter(q => used.has(q.id))].slice(0, Math.floor(total / 4)).map(q => Object.assign({}, q, { bonus: true }));
       const out = [];
