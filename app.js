@@ -135,6 +135,17 @@
         unpair(pid); if (to) { unpair(to); P[pid].partner = to; P[to].partner = pid; }
         break;
       }
+      case 'addbot': {
+        if (!isHost || H.phase !== 'lobby') break;
+        if (m.kind === 'couple') { const x = addBot(null); addBot(x); }
+        else { const lone = Object.keys(P).find(id => !P[id].bot && !P[id].partner && id === me.pid) || Object.keys(P).find(id => !P[id].bot && !P[id].partner); addBot(lone || null); }
+        break;
+      }
+      case 'kick': {
+        if (!isHost || H.phase !== 'lobby' || !P[m.id] || !P[m.id].bot) break;
+        const o = P[m.id].partner; if (o && P[o]) P[o].partner = null; delete P[m.id];
+        break;
+      }
       case 'leave': { if (P[pid] && H.phase === 'lobby' && !isHost) { const o = P[pid].partner; if (o && P[o]) P[o].partner = null; delete P[pid]; } break; }
       case 'settings': {
         if (!isHost || H.phase !== 'lobby') break;
@@ -238,20 +249,20 @@
     S.pub = pub; render();
     const msg = { t: 'state', s: pub };
     for (const c of conns.values()) { try { if (c.open) c.send(msg); } catch (e) { } }
-    if (hostPublish.hook) hostPublish.hook(pub);
+    setTimeout(botTick, 0);
   }
 
   function startHost(code, resume) {
     S.role = 'host'; S.code = code; ls.set('rmm_session', { code, role: 'host' });
     H = (resume && ls.get('rmm_host_' + code, null)) || freshHost(code);
     if (!H.custom || !H.custom.length) H.custom = ls.get('rmm_custom', []);
-    for (const p of Object.values(H.players)) p.online = false;
+    for (const p of Object.values(H.players)) p.online = !!p.bot;
     hostHandle(me.pid, { t: 'hello', name: me.name });
     let tries = 0;
     const open = () => {
       S.conn = 'wait'; status();
       peer = new Peer(hubId(code), { debug: 0 });
-      peer.on('open', () => { tries = 0; S.conn = 'ok'; status(); { const bm = location.search.match(/[?&]bot=(\d)/); if (bm && !startHost.bot) { startHost.bot = 1; localBot(+bm[1]); } } });
+      peer.on('open', () => { tries = 0; S.conn = 'ok'; status();  });
       peer.on('connection', c => {
         c.on('data', m => {
           if (!m || typeof m !== 'object') return;
@@ -278,22 +289,33 @@
   }
 
 
-  // Test helper: ?bot=N on the host adds N pretend players on the same phone (the first is your spouse) that answer at random.
-  function localBot(n) {
-    const ids = []; const last = {};
-    for (let i = 0; i < n; i++) ids.push('pbot' + i + rid(4));
-    hostPublish.hook = s => {
-      if (s.phase === 'lobby') {
-        if (s.players[ids[0]] && !s.players[ids[0]].partner) setTimeout(() => hostHandle(ids[0], { t: 'pair', to: me.pid }), 0);
-        for (let i = 1; i + 1 < n; i += 2) if (s.players[ids[i]] && s.players[ids[i]].partner !== ids[i + 1]) setTimeout(() => hostHandle(ids[i], { t: 'pair', to: ids[i + 1] }), 0);
-      }
-      if (s.phase === 'q') for (const id of ids) {
-        if (last[id] === s.round + s.q.t || s.done.includes(id)) continue;
-        last[id] = s.round + s.q.t;
-        setTimeout(() => hostHandle(id, { t: 'answer', round: s.round, v: s.q.o ? Math.floor(Math.random() * s.q.o.length) : 'pizza' }), 500);
-      }
-    };
-    ids.forEach((id, i) => hostHandle(id, { t: 'hello', name: 'Bot ' + (i + 1) }));
+  // ---------- bots, so one phone can test the whole game ----------
+  const BOT_NAMES = ['Robo Rita', 'Robo Rick', 'Beep Bonnie', 'Bolt Benny', 'Gizmo Gina', 'Sprocket Sam', 'Widget Wendy', 'Turbo Ted'];
+  const BOT_WORDS = ['Pizza', 'Tacos', 'The beach', 'Blue', 'Netflix', 'Coffee', 'Sleeping in', 'Disney World', 'Pancakes', 'Football', 'Chocolate', 'A road trip'];
+  const botTimers = {};
+  function botTick() {
+    if (!H || H.phase !== 'q') return;
+    const q = H.deck[H.round]; if (!q) return;
+    for (const { a, b } of pairsFor(H, H.round, q.bonus)) for (const id of [a, b]) {
+      const p = H.players[id]; if (!p || !p.bot || id in H.answers) continue;
+      const key = id + '|' + H.round + '|' + q.t; if (botTimers[key]) continue;
+      botTimers[key] = setTimeout(() => {
+        if (!H || H.phase !== 'q' || H.deck[H.round] !== q || id in H.answers) return;
+        let v;
+        const subjAns = H.answers[a];
+        if (id === b && subjAns != null && subjAns !== '__skip' && Math.random() < 0.55) v = subjAns; // a lucky guess
+        else v = q.o ? Math.floor(Math.random() * q.o.length) : BOT_WORDS[Math.floor(Math.random() * BOT_WORDS.length)];
+        hostHandle(id, { t: 'answer', round: H.round, v });
+      }, (id === b ? 1600 : 700) + Math.random() * 1200);
+    }
+  }
+  function addBot(partnerOf) {
+    const used = new Set(Object.values(H.players).map(p => p.name));
+    const name = BOT_NAMES.find(n => !used.has(n)) || 'Bot ' + (H.seq + 1);
+    const id = 'bot' + rid(6);
+    H.players[id] = { name, partner: null, order: H.seq++, online: true, bot: true };
+    if (partnerOf && H.players[partnerOf] && !H.players[partnerOf].partner) { H.players[id].partner = partnerOf; H.players[partnerOf].partner = id; }
+    return id;
   }
 
   // ---------- guest ----------
@@ -355,7 +377,7 @@
   const P = () => (S.pub && S.pub.players) || {};
   const nameOf = id => (P()[id] && P()[id].name) || 'Someone';
   const colorOf = id => COLORS[((P()[id] && P()[id].order) || 0) % COLORS.length];
-  const av = id => '<span class="av" style="background:' + colorOf(id) + '">' + esc(nameOf(id).slice(0, 1).toUpperCase()) + '</span>';
+  const av = id => '<span class="av" style="background:' + colorOf(id) + (P()[id] && P()[id].bot ? ';border-radius:10px' : '') + '">' + esc(nameOf(id).slice(0, 1).toUpperCase()) + '</span>';
   const fill = (t, a, b) => esc(t).replace(/\{A\}/g, esc(nameOf(a))).replace(/\{B\}/g, esc(nameOf(b)));
   const fmt = n => (n % 1 ? (Math.floor(n) ? Math.floor(n) : '') + '½' : String(n));
   const myPair = () => { const p = S.pub; if (!p || !p.q) return null; return pairsFor(p, p.round, p.q.bonus).find(x => x.a === me.pid || x.b === me.pid) || null; };
@@ -489,8 +511,9 @@
         const pl = p.players[id], mine = id === me.pid;
         const sel = mine ? '<select data-a="pair" aria-label="Who is your spouse"><option value="">My spouse is…</option>' + others(id).map(o => '<option value="' + esc(o) + '"' + (pl.partner === o ? ' selected' : '') + '>' + esc(p.players[o].name) + '</option>').join('') + '</select>' : '';
         const sub = pl.partner && p.players[pl.partner] ? 'Married to ' + esc(p.players[pl.partner].name) : 'Not paired yet';
-        return '<div class="pl">' + av(id) + '<div class="nm">' + esc(pl.name) + (mine ? ' (you)' : '') + (id === hostPid() ? ' · host' : '') + (pl.online ? '' : ' · offline') + '<small>' + sub + '</small></div>' + (mine && ids.length > 1 ? '<div style="flex:0 0 46%">' + sel + '</div>' : '') + '</div>';
-      }).join('') + (ids.length < 2 ? '<p class="small">Waiting for your spouse to join. Send them the invite link.</p>' : '');
+        return '<div class="pl">' + av(id) + '<div class="nm">' + esc(pl.name) + (mine ? ' (you)' : '') + (id === hostPid() ? ' · host' : '') + (pl.online ? '' : ' · offline') + '<small>' + (pl.bot ? 'Test bot · ' : '') + sub + '</small></div>' + (mine && ids.length > 1 ? '<div style="flex:0 0 46%">' + sel + '</div>' : '') + (pl.bot && S.role === 'host' ? '<button data-a="kick" data-id="' + esc(id) + '" style="min-height:40px;padding:6px 12px;font-size:14px">Remove</button>' : '') + '</div>';
+      }).join('') + (ids.length < 2 ? '<p class="small">Waiting for your spouse to join. Send them the invite link.</p>' : '') +
+        (S.role === 'host' ? '<div class="small" style="margin:12px 0 6px;font-weight:800">Try it alone</div><div class="row"><button data-a="addbot" data-k="spouse">Add bot spouse</button><button data-a="addbot" data-k="couple">Add bot couple</button></div>' : '');
       const st = p.settings;
       if (S.role === 'host') {
         $('#lv-settings').innerHTML = '<h3>Question levels</h3><p class="small" style="margin:4px 0 10px">Pick any mix.</p><div class="lv">' +
@@ -552,7 +575,7 @@
     const b = e.target.closest('[data-a]'); if (!b || b.tagName === 'SELECT') return;
     const a = b.dataset.a, p = S.pub;
     switch (a) {
-      case 'create': if (!needName()) return; if (!/bot=\d/.test(location.search)) history.replaceState(null, '', location.pathname); startHost(rid(4), false); break;
+      case 'create': if (!needName()) return; history.replaceState(null, '', location.pathname); startHost(rid(4), false); break;
       case 'join': {
         if (!needName()) return;
         const code = ($('#cd').value || '').toUpperCase().replace(/[^A-Z]/g, '');
@@ -575,6 +598,8 @@
         send({ t: 'addq', q, o: $('#co').value }); $('#cq').value = ''; $('#co').value = ''; toast('Question added'); break;
       }
       case 'delq': send({ t: 'delq', id: b.dataset.id }); break;
+      case 'addbot': send({ t: 'addbot', kind: b.dataset.k }); break;
+      case 'kick': send({ t: 'kick', id: b.dataset.id }); break;
       case 'start': send({ t: 'start' }); break;
       case 'pick': {
         S.pick = +b.dataset.i;
