@@ -399,7 +399,7 @@
     const app = $('#app'); if (!app) return;
     if (S.pub && S.pub.phase === 'q' && S.curQ !== qKey()) { S.curQ = qKey(); S.draft = ''; S.pick = null; S.sentKey = null; }
     const k = viewKey();
-    if (k !== S.lastKey) { S.lastKey = k; app.innerHTML = page(k); app.firstElementChild && app.firstElementChild.classList.add('pop'); window.scrollTo(0, 0); }
+    if (k !== S.lastKey) { S.lastKey = k; if (k.startsWith('reveal')) S.anim = null; app.innerHTML = page(k); app.firstElementChild && app.firstElementChild.classList.add('pop'); window.scrollTo(0, 0); }
     live();
   }
 
@@ -476,9 +476,50 @@
   function revealPage() {
     const p = S.pub;
     return '<div class="prog"><i style="width:' + Math.round((p.round + 1) / p.total * 100) + '%"></i></div>' +
-      '<div class="card" style="text-align:center"><div id="rv-art"></div><span class="lvtag">Question ' + (p.round + 1) + ' of ' + p.total + '</span><div class="qtext" id="rv-q" style="font-size:24px"></div><div class="gap"></div><div id="lv-res"></div></div>' +
-      '<div class="card board"><h3>Scores</h3><div id="lv-board"></div></div>' +
-      (S.role === 'host' ? '<button class="btn pri" data-a="next">' + (p.round + 1 >= p.total ? 'See final scores' : 'Next question') + '</button>' : '<p class="small" style="text-align:center;color:#fff">The host moves to the next question.</p>');
+      '<div class="card stage" style="text-align:center"><span class="lvtag' + (p.res && p.res.q.bonus ? ' spicy' : '') + '">Question ' + (p.round + 1) + ' of ' + p.total + (p.res && p.res.q.bonus ? ' · Bonus, 2 points' : '') + '</span>' +
+      '<div class="lbl" id="st-intro">The question was…</div><div class="qtext hide" id="st-q" style="font-size:26px"></div><div id="st-blocks"></div>' +
+      '<button class="ghost btn" data-a="skipanim" id="st-skip">Skip ahead</button></div>' +
+      '<div id="st-after" class="hide"><div class="card board"><h3>Scores</h3><div id="lv-board"></div></div>' +
+      (S.role === 'host' ? '<button class="btn pri" data-a="next">' + (p.round + 1 >= p.total ? 'See final scores' : 'Next question') + '</button>' : '<p class="small" style="text-align:center;color:#fff">The host moves to the next question.</p>') + '</div>';
+  }
+  // The staged reveal: the question, the first answer, a pause, then the guess, couple by couple.
+  const sleep = ms => new Promise(r => setTimeout(r, S.anim && S.anim.skip ? 0 : ms));
+  function revealOrder(res) { return [...res].sort((x, y) => (y.a === me.pid || y.b === me.pid) - (x.a === me.pid || x.b === me.pid)); }
+  function resultPart(r, i, animate) {
+    const q = S.pub.res.q, m = r.mult || 1, mineSub = r.a === me.pid;
+    const cls = r.pts >= m ? 'hit' : r.pts > 0 ? 'close' : 'miss';
+    const tag = r.pts >= m ? 'Got it +' + m : r.pts > 0 ? 'Close +' + fmt(r.pts) : 'Missed';
+    const head = r.b === me.pid ? (r.pts >= m ? 'You read their mind!' : r.pts > 0 ? 'So close' : 'Not this time') : (r.pts >= m ? 'They got it!' : r.pts > 0 ? 'So close' : 'Nope!');
+    const vd = S.anim && S.anim.done && r.typed && (mineSub || S.role === 'host') && r.ans != null && r.guess != null && r.ans !== '__skip' && r.guess !== '__skip'
+      ? '<div class="small" style="margin-top:10px">' + (mineSub ? 'You' : esc(nameOf(r.a))) + ' decide' + (mineSub ? '' : 's') + ': did ' + esc(nameOf(r.b)) + ' get it?</div><div class="vd">' + [[1, 'Got it'], [0.5, 'Close'], [0, 'Nope']].map(([v, t]) => '<button class="' + (r.pts === v * m ? 'on' : '') + '" data-a="verdict" data-v="' + v + '" data-s="' + esc(r.a) + '">' + t + '</button>').join('') + '</div>' : '';
+    return '<div class="sans g ' + cls + (animate ? (cls === 'miss' ? ' shake' : ' pop') : '') + '"><small>' + esc(nameOf(r.b)) + ' guessed</small><b>' + showAns(q, r.guess, r.a, r.b) + '</b></div>' +
+      '<div class="sres">' + art(cls === 'miss' ? 'miss' : 'match', 64, animate ? 'pop' : '') + '<div><div class="f" style="font-size:22px">' + head + '</div><span class="tag ' + cls + '">' + tag + '</span></div></div>' + vd;
+  }
+  async function runReveal() {
+    const p = S.pub; if (!p || !p.res) return;
+    const round = p.round, token = {}; S.anim = { round, token, done: false, skip: false };
+    const alive = () => S.anim && S.anim.token === token && S.pub && S.pub.phase === 'reveal' && S.pub.round === round;
+    const q = p.res.q, res = revealOrder(p.res.res);
+    await sleep(900); if (!alive()) return;
+    const qe = $('#st-q'); qe.innerHTML = esc(q.t.replace(/\{A\}/g, 'you').replace(/\{B\}/g, 'your spouse')); qe.classList.remove('hide'); qe.classList.add('pop');
+    const box = $('#st-blocks');
+    if (q.bonus) { await sleep(700); if (!alive()) return; box.insertAdjacentHTML('beforeend', '<p class="small pop" style="font-weight:800;color:var(--pink);margin:10px 0 0">Bonus round: everyone guessed for someone else\'s spouse.</p>'); }
+    for (let i = 0; i < res.length; i++) {
+      const r = res[i];
+      await sleep(i ? 1200 : 1100); if (!alive()) return;
+      box.insertAdjacentHTML('beforeend', '<div class="sblock" id="sb-' + i + '"><div class="couple" style="justify-content:center;margin-bottom:8px">' + av(r.a) + av(r.b) + '</div>' +
+        '<div class="sans a pop"><small>' + esc(nameOf(r.a)) + ' said</small><b>' + showAns(q, r.ans, r.a, spouseOf(S.pub, r.a)) + '</b></div><div id="sw-' + i + '"></div></div>');
+      if (!S.anim.skip) $('#sb-' + i).scrollIntoView({ behavior: 'smooth', block: 'center' });
+      await sleep(1300); if (!alive()) return;
+      $('#sw-' + i).innerHTML = '<div class="lbl pop">Let\'s see if ' + esc(nameOf(r.b)) + ' got it right<span class="dots"><i>.</i><i>.</i><i>.</i></span></div>';
+      await sleep(1700); if (!alive()) return;
+      $('#sw-' + i).innerHTML = '<div id="rp-' + i + '">' + resultPart(r, i, !S.anim.skip) + '</div>';
+    }
+    await sleep(600); if (!alive()) return;
+    S.anim.done = true;
+    const sk = $('#st-skip'); if (sk) sk.classList.add('hide');
+    const af = $('#st-after'); if (af) { af.classList.remove('hide'); af.classList.add('pop'); }
+    live();
   }
 
   const titleFor = pct => pct >= 90 ? 'Basically one brain' : pct >= 75 ? 'Seriously in sync' : pct >= 60 ? 'Pretty dialed in' : pct >= 40 ? 'Still full of surprises' : 'Time for a date night';
@@ -533,18 +574,9 @@
       const w = $('#lv-wait');
       if (w) { const act = couplesOf(p).flat(); w.innerHTML = act.map(id => '<span class="' + (p.done.includes(id) ? 'done' : '') + '">' + esc(nameOf(id)) + (p.done.includes(id) ? ' ✓' : '') + '</span>').join(''); }
     } else if (k.startsWith('reveal') && p.res) {
-      const q = p.res.q;
-      const rq = $('#rv-q'); if (rq) rq.innerHTML = esc(q.t.replace(/\{A\}/g, 'you').replace(/\{B\}/g, 'your spouse'));
-      const mine = p.res.res.find(r => r.a === me.pid || r.b === me.pid), ra = $('#rv-art');
-      if (ra) ra.innerHTML = mine ? art(mine.pts > 0 ? 'match' : 'miss', 110, 'mid') + '<div class="title" style="margin:0 0 10px">' + (mine.pts >= (mine.mult || 1) ? 'You read their mind!' : mine.pts > 0 ? 'So close' : 'Not this time') + '</div>' : '';
-      $('#lv-res').innerHTML = (q.bonus ? '<p class="small" style="margin:0 0 10px;font-weight:800;color:var(--pink)">Bonus round: everyone guessed for someone else\'s spouse. 2 points each.</p>' : '') + p.res.res.map(r => {
-        const hit = r.pts > 0, mineSub = r.a === me.pid;
-        const m = r.mult || 1, tag = r.pts === m ? 'Got it +' + m : r.pts > 0 ? 'Close +' + fmt(r.pts) : 'Missed';
-        const vd = r.typed && (mineSub || S.role === 'host') && r.ans != null && r.guess != null && r.ans !== '__skip' && r.guess !== '__skip'
-          ? '<div class="small" style="margin-top:10px">' + (mineSub ? 'You' : esc(nameOf(r.a))) + ' decide' + (mineSub ? '' : 's') + ': did ' + esc(nameOf(r.b)) + ' get it?</div><div class="vd">' + [[1, 'Got it'], [0.5, 'Close'], [0, 'Nope']].map(([v, t]) => '<button class="' + (r.pts === v * m ? 'on' : '') + '" data-a="verdict" data-v="' + v + '" data-s="' + esc(r.a) + '">' + t + '</button>').join('') + '</div>' : '';
-        return '<div class="res' + (hit ? ' hit' : '') + '"><div class="h"><span class="couple">' + av(r.a) + av(r.b) + '</span><span class="couple">' + art(hit ? 'match' : 'miss', 40) + '<span class="tag">' + tag + '</span></span></div>' +
-          '<div class="ab"><div><small>' + esc(nameOf(r.a)) + ' said</small><b>' + showAns(q, r.ans, r.a, r.b) + '</b></div><div><small>' + esc(nameOf(r.b)) + ' guessed</small><b>' + showAns(q, r.guess, r.a, r.b) + '</b></div></div>' + vd + '</div>';
-      }).join('');
+      if (!S.anim || S.anim.round !== p.round || !$('#st-blocks')) { runReveal(); return; }
+      if (!S.anim.done) return;
+      revealOrder(p.res.res).forEach((r, i) => { const el = $('#rp-' + i); if (el) el.innerHTML = resultPart(r, i, false); });
       $('#lv-board').innerHTML = boardHtml([...p.scores].sort((x, y) => y.pts - x.pts));
     } else if (k === 'end') {
       const c = myCouple();
@@ -620,6 +652,7 @@
       case 'reveal': send({ t: 'reveal' }); break;
       case 'verdict': send({ t: 'verdict', round: p.round, pts: +b.dataset.v, a: b.dataset.s }); break;
       case 'next': send({ t: 'next' }); break;
+      case 'skipanim': if (S.anim) S.anim.skip = true; break;
       case 'again': send({ t: 'again' }); break;
       case 'endgame': send({ t: 'endgame' }); break;
       case 'install': installHelp(); break;
