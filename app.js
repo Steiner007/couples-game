@@ -194,6 +194,7 @@
         H.phase = H.round >= H.deck.length ? 'end' : 'q';
         break;
       }
+      case 'endgame': { if (!isHost || (H.phase !== 'q' && H.phase !== 'reveal')) break; if (H.phase === 'q') H.deck = H.deck.slice(0, H.round); else H.deck = H.deck.slice(0, H.round + 1); H.phase = 'end'; break; }
       case 'again': { if (!isHost) break; H.phase = 'lobby'; H.log = []; H.deck = []; H.round = 0; H.answers = {}; break; }
       default: return;
     }
@@ -442,7 +443,7 @@
     }
     return head + '<div class="card qcard">' + tag + '<div class="who">' + who + '</div><div class="qtext">' + (isSub ? fill(q.t, a, b) : '“' + fill(q.t, a, b) + '”') + '</div>' + body + '</div>' + hostBar();
   }
-  const hostBar = () => S.role === 'host' ? '<div class="row"><button data-a="skip">New question</button><button data-a="reveal">Reveal now</button></div>' : '';
+  const hostBar = () => (S.role === 'host' ? '<div class="row"><button data-a="skip">New question</button><button data-a="reveal">Reveal now</button></div><div class="gap"></div><button class="ghost btn" data-a="endgame" style="color:#fff">End game now</button>' : '') + '<button class="ghost btn" data-a="leave" style="color:#fff">Leave room</button>';
 
   const showAns = (q, v, a, b) => v == null ? '<i>No answer</i>' : v === '__skip' ? '<i>Skipped</i>' : q.o ? fill(q.o[v] || '', a, b) : esc(v);
   function revealPage() {
@@ -588,6 +589,7 @@
       case 'verdict': send({ t: 'verdict', round: p.round, pts: +b.dataset.v, a: b.dataset.s }); break;
       case 'next': send({ t: 'next' }); break;
       case 'again': send({ t: 'again' }); break;
+      case 'endgame': send({ t: 'endgame' }); break;
     }
   });
   document.addEventListener('change', e => { if (e.target.matches('select[data-a=pair]')) send({ t: 'pair', to: e.target.value || null }); });
