@@ -356,7 +356,8 @@
   // ---------- pages ----------
   function homePage() {
     const code = (new URLSearchParams(location.search).get('room') || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
-    return '<div class="hero">' + (ART.hero || '') + '</div>' +
+    return '<nav class="gsw" aria-label="Pick a game"><a href="../">Read My Mind<small>Couples</small></a><span aria-current="page">Guess My Answer<small>Family and friends</small></span></nav>' +
+      '<div class="hero">' + (ART.hero || '') + '</div>' +
       '<div><h1>Guess My Answer</h1><p class="soft" style="margin-top:8px">Everyone on their own phone. On your turn, pick a category and answer in secret. Everyone else guesses what you said.</p></div>' +
       '<div class="panel"><label for="nm"><h3>Your name</h3></label><input type="text" id="nm" maxlength="20" autocomplete="off" placeholder="Type your name" value="' + esc(me.name) + '" enterkeyhint="go">' +
       (code ? '<button class="btn pri" data-a="join" data-code="' + code + '">Join room ' + code + '</button><button class="btn ghost" data-a="create">Start a new room instead</button>'

@@ -415,7 +415,8 @@
   function homePage() {
     const qs = new URLSearchParams(location.search);
     const code = (qs.get('room') || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
-    return '<div class="hero"><svg viewBox="0 0 240 150" aria-hidden="true">' +
+    return '<nav class="gsw" aria-label="Pick a game"><span aria-current="page">Read My Mind<small>Couples</small></span><a href="fun/">Guess My Answer<small>Family and friends</small></a></nav>' +
+      '<div class="hero"><svg viewBox="0 0 240 150" aria-hidden="true">' +
       '<g><rect x="18" y="20" width="96" height="62" rx="22" fill="#ffc93c"/><path d="M42 82 l-8 22 24-22z" fill="#ffc93c"/><text x="66" y="61" text-anchor="middle" font-family="Fredoka,sans-serif" font-weight="700" font-size="34" fill="#2a0b17">?</text></g>' +
       '<g><rect x="126" y="44" width="96" height="62" rx="22" fill="#fff"/><path d="M196 106 l10 22-26-22z" fill="#fff"/><path d="M174 92c-10-7-15-12-15-18a7 7 0 0 1 15-2.6 7 7 0 0 1 15 2.6c0 6-5 11-15 18z" fill="#c81d5d"/></g>' +
       '</svg><h2>How well do you know each other?</h2><p>Same question on every phone. One of you answers, your spouse guesses.</p></div>' +
