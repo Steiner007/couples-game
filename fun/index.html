@@ -55,7 +55,7 @@ input[type=text]{font:inherit;font-size:18px;width:100%;min-height:54px;padding:
 .cat b{font-family:Fredoka,sans-serif;font-size:20px;font-weight:600;line-height:1.1}
 .cat span{font-size:13px;font-weight:700;opacity:.8}
 .cat[aria-pressed=false]{opacity:.35;filter:saturate(.25)}
-.cat.wide{grid-column:1/-1;min-height:64px;background:var(--card);color:var(--cink);flex-direction:row;align-items:center}
+.cat.wide{grid-column:1/-1;min-height:64px;background:var(--card);color:var(--cink);flex-direction:row;align-items:center;justify-content:flex-start;gap:14px}
 .seg{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
 .seg .btn{min-height:46px;padding:6px;background:#ffffff1a;color:var(--ink)}
 .seg .btn[aria-pressed=true]{background:var(--acc);color:var(--accink)}
@@ -107,9 +107,9 @@ input[type=text]{font:inherit;font-size:18px;width:100%;min-height:54px;padding:
  <main id="app"><h1>Guess My Answer</h1><p class="soft">Loading…</p></main>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="peerjs.min.js?v=1"></script>
-<script src="questions.js?v=1"></script>
-<script src="art.js?v=1"></script>
-<script src="app.js?v=1"></script>
+<script src="peerjs.min.js?v=2"></script>
+<script src="questions.js?v=2"></script>
+<script src="art.js?v=2"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

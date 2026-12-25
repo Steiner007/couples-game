@@ -245,6 +245,7 @@
       botT[key] = setTimeout(() => {
         if (!H || H.phase !== 'q' || H.q !== q || id in H.answers) return;
         const real = H.answers[sub];
+        if (id !== sub && real == null) { delete botT[key]; return; } // wait for the answer first
         let v = q.o ? pick(q.o) : pick(BOT_WORDS);
         if (id !== sub && real != null && Math.random() < 0.45) v = real;
         hostHandle(id, { t: 'answer', key: q.cid + q.i, v });
@@ -412,7 +413,7 @@
       qCard(q, label) + '<div class="body">' + body + '</div></div>' +
       '<div class="panel"><p class="small soft center">Locked in</p><div class="locks" id="locks"></div>' +
       (canRun() ? '<button class="btn ghost" data-a="reveal" id="revealNow">Reveal now</button>' : '') + '</div>' +
-      (canRun() ? '<div class="row"><button class="btn ghost" data-a="newq">New question</button><button class="btn ghost" data-a="backpick">Other category</button></div>' : '') +
+      (mine ? '<div class="row"><button class="btn ghost" data-a="newq">New question</button><button class="btn ghost" data-a="backpick">Other category</button></div>' : '') +
       (isHost() ? '<button class="btn ghost" data-a="menu">Host menu</button>' : '');
   }
 
@@ -538,9 +539,11 @@
     document.body.appendChild(m);
   }
   function hostMenu() {
+    const q = S.pub.phase === 'q' && !amSub();
     modal('<h3>Host menu</h3><p class="small">Use these if someone stepped away or you want to wrap up.</p>' +
+      (q ? '<button class="btn" data-g="newq">Give ' + esc(realName(S.pub.sub)) + ' a new question</button><button class="btn" data-g="backpick">Let ' + esc(realName(S.pub.sub)) + ' pick another category</button>' : '') +
       '<button class="btn" data-g="skip">Skip ' + esc(realName(S.pub.sub)) + '\'s turn</button><button class="btn" data-g="end">End the game now</button><button class="btn" data-g="leave">Leave and close the room</button><button class="btn pri" data-g="x">Back to the game</button>',
-      g => { if (g === 'skip') send({ t: 'skipturn' }); if (g === 'end') send({ t: 'endgame' }); if (g === 'leave') leaveRoom(); });
+      g => { if (g === 'newq') send({ t: 'newq' }); if (g === 'backpick') send({ t: 'backpick' }); if (g === 'skip') send({ t: 'skipturn' }); if (g === 'end') send({ t: 'endgame' }); if (g === 'leave') leaveRoom(); });
   }
   function hostPickMenu() {
     const p = S.pub;
