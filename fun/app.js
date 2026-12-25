@@ -32,7 +32,7 @@
 
   // ---------- host: the game itself ----------
   let H = null; const conns = new Map();
-  const freshHost = code => ({ code, host: me.pid, phase: 'lobby', seq: 0, players: {}, order: [], settings: { on: Object.fromEntries(CATS.map(c => [c.id, !!c.on])), turns: 2 }, turn: 0, q: null, answers: {}, right: {}, scores: {}, used: {}, last: null });
+  const freshHost = code => ({ code, host: me.pid, phase: 'lobby', seq: 0, players: {}, order: [], settings: { on: Object.fromEntries(CATS.map(c => [c.id, !!c.on])), turns: 2, timer: 10 }, turn: 0, q: null, answers: {}, right: {}, scores: {}, used: {}, last: null });
   const saveHost = () => { if (H) ls.set('gma_host_' + H.code, H); };
   const subject = st => st.order.length ? st.order[st.turn % st.order.length] : null;
   const totalTurns = st => st.settings.turns * st.order.length;
@@ -60,7 +60,17 @@
   }
 
   function setQuestion(cid) {
-    H.q = draw(cid); H.answers = {}; H.right = {}; H.phase = 'q';
+    H.q = draw(cid); H.answers = {}; H.right = {}; H.phase = 'q'; startClock();
+  }
+  // Question timer: the host keeps the clock and reveals when it runs out (with a moment for last answers to arrive).
+  let clockT = null;
+  const timerSecs = () => (H && H.settings && H.settings.timer != null ? H.settings.timer : 10);
+  function startClock() { H.qEnd = H.phase === 'q' && timerSecs() ? Date.now() + timerSecs() * 1000 : null; }
+  function armClock() {
+    clearTimeout(clockT);
+    if (!H || H.phase !== 'q' || !H.qEnd) return;
+    const turn = H.turn, key = H.qEnd;
+    clockT = setTimeout(() => { if (H && H.phase === 'q' && H.turn === turn && H.qEnd === key) { doReveal(); hostPublish(); } }, Math.max(0, H.qEnd - Date.now()) + 1500);
   }
   function doReveal() {
     const sub = subject(H), ans = H.answers[sub];
@@ -108,6 +118,7 @@
         if (!isHost || H.phase !== 'lobby') return;
         if (m.cat && CAT[m.cat]) { H.settings.on[m.cat] = !H.settings.on[m.cat]; if (!CATS.some(c => H.settings.on[c.id])) H.settings.on.fav = true; }
         if ([1, 2, 3, 5].includes(m.turns)) H.settings.turns = m.turns;
+        if ([0, 10, 20].includes(m.timer)) H.settings.timer = m.timer;
         break;
       case 'start':
         if (!isHost || H.phase !== 'lobby' || Object.keys(P).length < 2) return;
@@ -172,6 +183,7 @@
       turn: H.turn, total: totalTurns(H), round: round(H), sub: subject(H),
       q: H.q && H.q.t ? { cid: H.q.cid, i: H.q.i, t: H.q.t, o: H.q.o, key: H.q.cid + H.q.i } : null,
       done: Object.keys(H.answers),
+      left: H.phase === 'q' && H.qEnd ? Math.max(0, H.qEnd - Date.now()) : null,
       res: reveal ? { ans: H.answers[subject(H)], guesses: Object.fromEntries(Object.entries(H.answers).filter(e => e[0] !== subject(H))), right: H.right } : null,
       scores: H.scores, last: H.last
     };
@@ -179,9 +191,10 @@
   function hostPublish() {
     saveHost();
     const pub = publicState();
-    S.pub = pub; render();
+    S.pub = pub; setDeadline(); render();
     const msg = { t: 'state', s: pub };
     for (const c of conns.values()) { try { if (c.open) c.send(msg); } catch (e) { } }
+    armClock();
     setTimeout(botTick, 0);
   }
 
@@ -190,6 +203,8 @@
     H = (resume && ls.get('gma_host_' + code, null)) || freshHost(code);
     H.host = me.pid;
     for (const p of Object.values(H.players)) p.online = !!p.bot;
+    if (H.settings.timer == null) H.settings.timer = 10;
+    if (H.phase === 'q') startClock();
     hostHandle(me.pid, { t: 'hello', name: me.name });
     let tries = 0;
     const open = () => {
@@ -245,7 +260,7 @@
       botT[key] = setTimeout(() => {
         if (!H || H.phase !== 'q' || H.q !== q || id in H.answers) return;
         const real = H.answers[sub];
-        if (id !== sub && real == null) { delete botT[key]; return; } // wait for the answer first
+        if (id !== sub && real == null && !timerSecs()) { delete botT[key]; return; } // wait for the answer first (no wait when the clock is running)
         let v = q.o ? pick(q.o) : pick(BOT_WORDS);
         if (id !== sub && real != null && Math.random() < 0.45) v = real;
         hostHandle(id, { t: 'answer', key: q.cid + q.i, v });
@@ -274,7 +289,7 @@
     hubConn = c; let opened = false;
     const t = setTimeout(() => { if (!opened && hubConn === c) { try { c.close(); } catch (e) { } hubConn = null; S.slow = (S.slow || 0) + 1; render(); connectHub(); } }, 9000);
     c.on('open', () => { opened = true; clearTimeout(t); S.conn = 'ok'; S.joinTries = 0; S.slow = 0; status(); c.send({ t: 'hello', pid: me.pid, name: me.name }); });
-    c.on('data', m => { if (m && m.t === 'state' && m.s) { S.pub = m.s; render(); } });
+    c.on('data', m => { if (m && m.t === 'state' && m.s) { S.pub = m.s; setDeadline(); render(); } });
     const gone = () => { clearTimeout(t); if (hubConn !== c) return; hubConn = null; S.conn = 'wait'; status(); if (S.role === 'guest') { clearTimeout(retryT); retryT = setTimeout(connectHub, 1500); } };
     c.on('close', gone); c.on('error', gone);
   }
@@ -334,6 +349,26 @@
     return 'end';
   }
 
+  // ---------- question timer on this phone ----------
+  function setDeadline() { const p = S.pub; S.deadline = p && p.phase === 'q' && p.left != null ? Date.now() + p.left : null; }
+  function tickTimer() {
+    const el = $('#qtimer'), p = S.pub;
+    if (!el || !p || p.phase !== 'q' || S.deadline == null) { if (el) el.innerHTML = ''; return; }
+    const ms = Math.max(0, S.deadline - Date.now()), total = (p.settings.timer || 10) * 1000, secs = Math.ceil(ms / 1000);
+    el.className = 'timer' + (secs <= 3 ? ' low' : '');
+    el.innerHTML = '<span class="tb"><i style="width:' + Math.min(100, ms / total * 100) + '%"></i></span><b>' + (ms > 0 ? secs + 's' : 'Time!') + '</b>';
+    const key = p.turn + '|' + p.q.key;
+    if (ms <= 0 && S.autoKey !== key) {
+      S.autoKey = key;
+      const sent = S.sentKey === p.q.key && p.done.includes(me.pid);
+      if (!sent && p.order.includes(me.pid)) {
+        const v = p.q.o ? S.choice : S.draft.trim();
+        if (v != null && v !== '' && send({ t: 'answer', key: p.q.key, v })) { S.sentKey = p.q.key; S.sentAt = Date.now(); S.locked = v; render(); }
+      }
+    }
+  }
+  setInterval(tickTimer, 200);
+
   function render() {
     const app = $('#app'); if (!app) return;
     const p = S.pub;
@@ -375,6 +410,7 @@
       (host ? '<button class="btn ghost" data-a="addbot">Add a test bot</button>' : '') + '</div>' +
       (host ? '<div class="panel"><h3>Categories</h3><p class="small soft">Tap to turn on or off. On your turn you pick one of these.</p><div class="cats" id="lobbyCats"></div></div>' +
         '<div class="panel"><h3>Turns each</h3><div class="seg" id="lobbyTurns"></div></div>' +
+        '<div class="panel"><h3>Time per question</h3><div class="seg" id="lobbyTimer" style="grid-template-columns:repeat(3,minmax(0,1fr))"></div></div>' +
         '<button class="btn pri" data-a="start" id="startBtn">Start the game</button>'
         : '<div class="panel center" style="padding:22px"><div class="res-art">' + (ART.think || '') + '</div><p class="soft">Waiting for ' + esc(realName(p.host)) + ' to start the game.</p></div>') +
       '<button class="btn ghost" data-a="leave">Leave room</button>';
@@ -411,7 +447,7 @@
     else if (q.o) body = '<div class="opts">' + q.o.map((o, i) => '<button class="btn opt" data-a="opt" data-i="' + i + '" aria-pressed="' + (S.choice === o) + '">' + esc(o) + '</button>').join('') + '</div><button class="btn pri" data-a="lock" id="lockb"' + (S.choice == null ? ' disabled' : '') + '>' + (mine ? 'Lock in my answer' : 'Lock in my guess') + '</button>';
     else body = '<label class="small" for="ans" style="font-weight:800">' + (mine ? 'Your real answer, in secret' : 'What did ' + esc(realName(sub)) + ' say?') + '</label><input type="text" id="ans" maxlength="60" autocomplete="off" placeholder="' + (mine ? 'Type your answer' : 'Type your guess') + '" value="' + esc(S.draft) + '" enterkeyhint="done"><button class="btn pri" data-a="lock" id="lockb"' + (S.draft.trim() ? '' : ' disabled') + '>' + (mine ? 'Lock in my answer' : 'Lock in my guess') + '</button>';
     return '<p class="soft">' + (mine ? 'Your turn. Answer for real, no one can see it yet.' : 'Guess what ' + esc(realName(sub)) + ' will say.') + '</p>' +
-      qCard(q, label) + '<div class="body">' + body + '</div></div>' +
+      qCard(q, label) + '<div class="body"><div class="timer" id="qtimer"></div>' + body + '</div></div>' +
       '<div class="panel"><p class="small soft center">Locked in</p><div class="locks" id="locks"></div>' +
       (canRun() ? '<button class="btn ghost" data-a="reveal" id="revealNow">Reveal now</button>' : '') + '</div>' +
       (mine ? '<div class="row"><button class="btn ghost" data-a="newq">New question</button><button class="btn ghost" data-a="backpick">Other category</button></div>' : '') +
@@ -425,7 +461,7 @@
     const myRight = r.right[me.pid];
     const head = me.pid === sub ? (anyRight ? 'They know you!' : 'Nobody got you!') : (me.pid in r.guesses ? (myRight ? 'You got it!' : 'Not this time') : 'The reveal');
     return '<div class="center" style="display:flex;flex-direction:column;align-items:center;gap:8px"><div class="res-art" id="resArt">' + ((me.pid === sub ? anyRight : myRight) ? ART.match : ART.miss) + '</div><h2 id="resHead">' + esc(head) + '</h2></div>' +
-      qCard(p.q, 'The reveal') + '<div class="body"><div class="answer"><small>' + esc(realName(sub)) + (sub === me.pid ? ' (you)' : '') + ' said</small>' + esc(r.ans) + '</div><div id="guesses" style="display:flex;flex-direction:column;gap:10px"></div>' +
+      qCard(p.q, 'The reveal') + '<div class="body"><div class="answer"><small>' + esc(realName(sub)) + (sub === me.pid ? ' (you)' : '') + ' said</small>' + (r.ans == null ? 'No answer in time' : esc(r.ans)) + '</div><div id="guesses" style="display:flex;flex-direction:column;gap:10px"></div>' +
       (ids.length ? '' : '<p class="soft">No guesses came in this time.</p>') +
       (run ? '<p class="small" style="opacity:.75">' + (ids.length ? 'Tap a guess to mark it right or wrong if it was close enough.' : '') + '</p><button class="btn pri" data-a="next">' + (p.turn + 1 >= p.total ? 'Give points and see the winner' : 'Give points, next turn') + '</button>' : '<p class="small" style="opacity:.75">' + esc(realName(sub)) + ' gets to mark close guesses, then starts the next turn.</p>') +
       '</div></div>' +
@@ -452,6 +488,8 @@
     if (lc) lc.innerHTML = CATS.map(c => '<button class="cat" style="' + catStyle(c) + '" data-a="cat" data-cid="' + c.id + '" aria-pressed="' + !!p.settings.on[c.id] + '">' + ic(c.id) + '<b>' + esc(c.name) + '</b><span>' + c.qs.length + ' questions' + (c.id === 'adult' ? ' · off for kids' : '') + '</span></button>').join('');
     const lt = $('#lobbyTurns');
     if (lt) lt.innerHTML = [1, 2, 3, 5].map(n => '<button class="btn" data-a="turns" data-n="' + n + '" aria-pressed="' + (p.settings.turns === n) + '">' + n + '</button>').join('');
+    const ltm = $('#lobbyTimer');
+    if (ltm) { const tv = p.settings.timer == null ? 10 : p.settings.timer; ltm.innerHTML = [[10, '10 sec'], [20, '20 sec'], [0, 'Off']].map(([n, t]) => '<button class="btn" data-a="timer" data-n="' + n + '" aria-pressed="' + (tv === n) + '">' + t + '</button>').join(''); }
     const sb = $('#startBtn'); if (sb) sb.disabled = Object.keys(p.players).length < 2;
     const lk = $('#locks');
     if (lk && p.phase === 'q') {
@@ -502,6 +540,7 @@
       case 'rmbot': send({ t: 'rmbot', id: b.dataset.id }); break;
       case 'cat': send({ t: 'settings', cat: b.dataset.cid }); break;
       case 'turns': send({ t: 'settings', turns: +b.dataset.n }); break;
+      case 'timer': send({ t: 'settings', timer: +b.dataset.n }); break;
       case 'start': send({ t: 'start' }); break;
       case 'pick': send({ t: 'pick', cid: b.dataset.cid }); break;
       case 'hostpick': hostPickMenu(); break;
