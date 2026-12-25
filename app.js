@@ -33,7 +33,7 @@
 
   // ---------- host: the game itself ----------
   let H = null; const conns = new Map();
-  const freshHost = code => ({ code, phase: 'lobby', seq: 0, players: {}, settings: { lv: { easy: true, play: true, spicy: false, deep: true }, ramp: true, per: 5, mix: true }, custom: [], deck: [], round: 0, answers: {}, log: [] });
+  const freshHost = code => ({ code, phase: 'lobby', seq: 0, players: {}, settings: { lv: { easy: true, play: true, spicy: false, deep: true }, ramp: true, per: 5, mix: true, timer: 10 }, custom: [], deck: [], round: 0, answers: {}, log: [] });
   const saveHost = () => { if (H) ls.set('rmm_host_' + H.code, H); };
 
   function couplesOf(st) {
@@ -47,11 +47,15 @@
   const subjectOf = (c, round) => round % 2 === 0 ? c : [c[1], c[0]];
   const ckey = c => [c[0], c[1]].sort().join('|');
   // Who answers and who guesses this round. Normal rounds: each couple's subject and their spouse.
-  // Mixed-couples bonus rounds: each subject is guessed by the spouse from the next couple over.
-  function pairsFor(st, round, bonus) {
-    const cs = couplesOf(st).map(c => subjectOf(c, round));
+  // Mixed-couples bonus rounds: each subject is guessed by a spouse from another couple.
+  // Each bonus round (q.bn = 0, 1, 2…) switches which partner answers and moves the guessing on to the next couple over,
+  // so over a game everyone guesses for every other couple, not always the same one.
+  function pairsFor(st, round, q) {
+    const bonus = !!(q && q.bonus), bn = (q && q.bn) || 0;
+    const cs = couplesOf(st).map(c => subjectOf(c, bonus ? bn : round));
     if (!bonus || cs.length < 2) return cs.map(([a, b]) => ({ a, b }));
-    return cs.map(([a], i) => ({ a, b: cs[(i + 1) % cs.length][1] }));
+    const off = 1 + (Math.floor(bn / 2) % (cs.length - 1));
+    return cs.map(([a], i) => ({ a, b: cs[(i + off) % cs.length][1] }));
   }
   const spouseOf = (st, id) => { const p = st.players[id]; return p && p.partner; };
 
@@ -80,7 +84,7 @@
       const inDeck = new Set(deck.map(q => q.id));
       const lv = LV_ORDER.filter(l => H.settings.lv[l]);
       const pool = shuffle(BANK.filter(q => (lv.length ? lv : ['easy', 'play']).includes(q.l) && !inDeck.has(q.id)));
-      const bonus = [...pool.filter(q => !used.has(q.id)), ...pool.filter(q => used.has(q.id))].slice(0, Math.floor(total / 4)).map(q => Object.assign({}, q, { bonus: true }));
+      const bonus = [...pool.filter(q => !used.has(q.id)), ...pool.filter(q => used.has(q.id))].slice(0, Math.floor(total / 4)).map((q, k) => Object.assign({}, q, { bonus: true, bn: k }));
       const out = [];
       deck.forEach((q, i) => { out.push(q); if ((i + 1) % 4 === 0 && bonus.length) out.push(bonus.shift()); });
       deck = out;
@@ -103,7 +107,7 @@
   function doReveal() {
     const q = H.deck[H.round];
     const mult = q.bonus ? 2 : 1;
-    const res = pairsFor(H, H.round, q.bonus).map(({ a, b }) => {
+    const res = pairsFor(H, H.round, q).map(({ a, b }) => {
       const ans = H.answers[a], guess = H.answers[b];
       let pts = 0;
       if (ans != null && guess != null && ans !== '__skip' && guess !== '__skip') pts = (q.o ? (ans === guess ? 1 : 0) : autoMatch(ans, guess)) * mult;
@@ -112,6 +116,17 @@
     H.log[H.round] = { q, res };
     H.phase = 'reveal';
     markUsed(q);
+  }
+
+  // Question timer: the host keeps the clock and reveals when it runs out (with a moment for last answers to arrive).
+  let clockT = null;
+  const timerSecs = () => (H && H.settings && H.settings.timer != null ? H.settings.timer : 10);
+  function startClock() { H.qEnd = H.phase === 'q' && timerSecs() ? Date.now() + timerSecs() * 1000 : null; }
+  function armClock() {
+    clearTimeout(clockT);
+    if (!H || H.phase !== 'q' || !H.qEnd) return;
+    const round = H.round, key = H.qEnd;
+    clockT = setTimeout(() => { if (H && H.phase === 'q' && H.round === round && H.qEnd === key) { doReveal(); hostPublish(); } }, Math.max(0, H.qEnd - Date.now()) + 1500);
   }
 
   function hostHandle(pid, m) {
@@ -154,6 +169,7 @@
         if ('ramp' in s) H.settings.ramp = !!s.ramp;
         if ('mix' in s) H.settings.mix = !!s.mix;
         if ([3, 5, 8, 10].includes(s.per)) H.settings.per = s.per;
+        if ([0, 10, 20].includes(s.timer)) H.settings.timer = s.timer;
         break;
       }
       case 'addq': {
@@ -169,7 +185,7 @@
         if (!isHost || H.phase !== 'lobby') break;
         if (!couplesOf(H).length) { toast('Pick who is married to who first.'); return; }
         if (!LV_ORDER.some(l => H.settings.lv[l]) && !H.custom.length) { toast('Turn on at least one level.'); return; }
-        buildDeck(); H.round = 0; H.answers = {}; H.log = []; H.phase = 'q';
+        buildDeck(); H.round = 0; H.answers = {}; H.log = []; H.phase = 'q'; startClock();
         break;
       }
       case 'answer': {
@@ -191,8 +207,9 @@
         const cur = H.deck[H.round];
         const pool = shuffle(BANK.filter(q => q.l === cur.l && !H.deck.some(d => d.id === q.id)));
         const used = new Set(ls.get('rmm_used', []));
-        const next = pool.find(q => !used.has(q.id)) || pool[0];
-        if (next) { markUsed(cur); H.deck[H.round] = next; H.answers = {}; } else toast('No more questions at this level.');
+        let next = pool.find(q => !used.has(q.id)) || pool[0];
+        if (next && cur.bonus) next = Object.assign({}, next, { bonus: true, bn: cur.bn || 0 });
+        if (next) { markUsed(cur); H.deck[H.round] = next; H.answers = {}; startClock(); } else toast('No more questions at this level.');
         break;
       }
       case 'verdict': {
@@ -206,6 +223,7 @@
         if (!isHost || H.phase !== 'reveal') break;
         H.round++; H.answers = {};
         H.phase = H.round >= H.deck.length ? 'end' : 'q';
+        startClock();
         break;
       }
       case 'endgame': { if (!isHost || (H.phase !== 'q' && H.phase !== 'reveal')) break; if (H.phase === 'q') H.deck = H.deck.slice(0, H.round); else H.deck = H.deck.slice(0, H.round + 1); H.phase = 'end'; break; }
@@ -236,8 +254,9 @@
       code: H.code, phase: H.phase, players: H.players, settings: H.settings,
       custom: H.custom.map(c => ({ id: c.id, t: c.t, o: c.o })),
       round: H.round, total: H.deck.length || H.settings.per * 2,
-      q: q ? { t: q.t, o: q.o, l: q.l, bonus: !!q.bonus } : null,
+      q: q ? { t: q.t, o: q.o, l: q.l, bonus: !!q.bonus, bn: q.bn || 0 } : null,
       done: Object.keys(H.answers),
+      left: H.phase === 'q' && H.qEnd ? Math.max(0, H.qEnd - Date.now()) : null,
       log: H.phase === 'end' ? H.log : [],
       res: H.phase === 'reveal' ? H.log[H.round] : null,
       scores: scoresOf(H)
@@ -246,9 +265,10 @@
   function hostPublish() {
     saveHost();
     const pub = publicState();
-    S.pub = pub; render();
+    S.pub = pub; setDeadline(); render();
     const msg = { t: 'state', s: pub };
     for (const c of conns.values()) { try { if (c.open) c.send(msg); } catch (e) { } }
+    armClock();
     setTimeout(botTick, 0);
   }
 
@@ -257,6 +277,8 @@
     H = (resume && ls.get('rmm_host_' + code, null)) || freshHost(code);
     if (!H.custom || !H.custom.length) H.custom = ls.get('rmm_custom', []);
     for (const p of Object.values(H.players)) p.online = !!p.bot;
+    if (H.settings.timer == null) H.settings.timer = 10;
+    if (H.phase === 'q') startClock();
     hostHandle(me.pid, { t: 'hello', name: me.name });
     let tries = 0;
     const open = () => {
@@ -296,9 +318,9 @@
   function botTick() {
     if (!H || H.phase !== 'q') return;
     const q = H.deck[H.round]; if (!q) return;
-    for (const { a, b } of pairsFor(H, H.round, q.bonus)) for (const id of [a, b]) {
+    for (const { a, b } of pairsFor(H, H.round, q)) for (const id of [a, b]) {
       const p = H.players[id]; if (!p || !p.bot || id in H.answers) continue;
-      if (id === b && !(a in H.answers)) continue; // wait for the person they're guessing about
+      if (id === b && !(a in H.answers) && !timerSecs()) continue; // wait for the person they're guessing about (no wait when the clock is running)
       const key = id + '|' + H.round + '|' + q.t; if (botTimers[key]) continue;
       botTimers[key] = setTimeout(() => {
         if (!H || H.phase !== 'q' || H.deck[H.round] !== q || id in H.answers) return;
@@ -340,7 +362,7 @@
     hubConn = c; let opened = false;
     const t = setTimeout(() => { if (!opened && hubConn === c) { try { c.close(); } catch (e) { } hubConn = null; S.slow = (S.slow || 0) + 1; render(); connectHub(); } }, 9000);
     c.on('open', () => { opened = true; clearTimeout(t); S.conn = 'ok'; S.joinTries = 0; S.slow = 0; status(); c.send({ t: 'hello', pid: me.pid, name: me.name }); });
-    c.on('data', m => { if (m && m.t === 'state' && m.s) { S.pub = m.s; render(); } });
+    c.on('data', m => { if (m && m.t === 'state' && m.s) { S.pub = m.s; setDeadline(); render(); } });
     const gone = () => { clearTimeout(t); if (hubConn !== c) return; hubConn = null; S.conn = 'wait'; status(); if (S.role === 'guest') { clearTimeout(retryT); retryT = setTimeout(connectHub, 1500); } };
     c.on('close', gone); c.on('error', gone);
   }
@@ -381,7 +403,7 @@
   const av = id => '<span class="av" style="background:' + colorOf(id) + (P()[id] && P()[id].bot ? ';border-radius:10px' : '') + '">' + esc(nameOf(id).slice(0, 1).toUpperCase()) + '</span>';
   const fill = (t, a, b) => esc(t).replace(/\{A\}/g, esc(nameOf(a))).replace(/\{B\}/g, esc(nameOf(b)));
   const fmt = n => (n % 1 ? (Math.floor(n) ? Math.floor(n) : '') + '½' : String(n));
-  const myPair = () => { const p = S.pub; if (!p || !p.q) return null; return pairsFor(p, p.round, p.q.bonus).find(x => x.a === me.pid || x.b === me.pid) || null; };
+  const myPair = () => { const p = S.pub; if (!p || !p.q) return null; return pairsFor(p, p.round, p.q).find(x => x.a === me.pid || x.b === me.pid) || null; };
   const myCouple = () => { const pub = S.pub; if (!pub) return null; return couplesOf(pub).find(c => c.includes(me.pid)) || null; };
 
   function viewKey() {
@@ -394,6 +416,25 @@
     return 'end';
   }
   const qKey = () => S.pub ? S.pub.round + '|' + (S.pub.q && S.pub.q.t) : '';
+
+  // ---------- question timer on this phone ----------
+  function setDeadline() { const p = S.pub; S.deadline = p && p.phase === 'q' && p.left != null ? Date.now() + p.left : null; }
+  function tickTimer() {
+    const el = $('#lv-timer'); const p = S.pub;
+    if (!el || !p || p.phase !== 'q' || S.deadline == null) { if (el) el.innerHTML = ''; return; }
+    const ms = Math.max(0, S.deadline - Date.now()), total = (p.settings.timer || 10) * 1000, secs = Math.ceil(ms / 1000);
+    el.className = 'timer' + (secs <= 3 ? ' low' : '');
+    el.innerHTML = '<span class="tb"><i style="width:' + Math.min(100, ms / total * 100) + '%"></i></span><b>' + (ms > 0 ? secs + 's' : 'Time!') + '</b>';
+    if (ms <= 0 && S.autoKey !== qKey()) {
+      S.autoKey = qKey();
+      const sent = S.sentKey === qKey() || p.done.includes(me.pid);
+      if (!sent && myPair() && !(p.q.l === 'spicy' && !S.gateOk)) {
+        const v = p.q.o ? S.pick : S.draft.trim();
+        if (v != null && v !== '' && send({ t: 'answer', round: p.round, v })) { S.sentKey = qKey(); render(); }
+      }
+    }
+  }
+  setInterval(tickTimer, 200);
 
   function render() {
     const app = $('#app'); if (!app) return;
@@ -453,7 +494,7 @@
       return head + '<div class="card qcard">' + tag + '<div class="qtext">This one\'s spicy</div><p class="small">Spicy questions are for married adults 18 and older.</p>' +
         '<div class="opts"><button class="btn hot" data-a="adult">I\'m 18 or older, show it</button><button class="btn" data-a="skipme">Skip it for me</button></div></div>' + hostBar();
     }
-    if (!pr) return head + '<div class="card qcard">' + tag + '<div class="who">You\'re watching this one</div><div class="qtext">' + esc(q.t.replace(/\{A\}/g, 'them').replace(/\{B\}/g, 'their spouse')) + '</div><p class="small">Only married couples answer. Join a couple in the next game.</p><div class="wait" id="lv-wait"></div></div>' + hostBar();
+    if (!pr) return head + '<div class="card qcard">' + tag + '<div class="timer" id="lv-timer"></div><div class="who">You\'re watching this one</div><div class="qtext">' + esc(q.t.replace(/\{A\}/g, 'them').replace(/\{B\}/g, 'their spouse')) + '</div><p class="small">Only married couples answer. Join a couple in the next game.</p><div class="wait" id="lv-wait"></div></div>' + hostBar();
     const a = pr.a, b = spouseOf(p, a), isSub = a === me.pid;
     const sent = S.sentKey === qKey() || p.done.includes(me.pid);
     const who = q.bonus
@@ -469,7 +510,7 @@
       body = '<div class="gap"></div><textarea id="ans" maxlength="120" placeholder="' + (isSub ? 'Your answer' : 'Your guess') + '">' + esc(S.draft) + '</textarea>' +
         '<div class="gap"></div><button class="btn pri" data-a="lock" id="lockb"' + (S.draft.trim() ? '' : ' disabled') + '>Lock it in</button><div class="wait" id="lv-wait"></div>';
     }
-    return head + '<div class="card qcard">' + tag + '<div class="who">' + who + '</div><div class="qtext">' + (isSub ? fill(q.t, a, b) : '“' + fill(q.t, a, b) + '”') + '</div>' + body + '</div>' + hostBar();
+    return head + '<div class="card qcard">' + tag + '<div class="timer" id="lv-timer"></div><div class="who">' + who + '</div><div class="qtext">' + (isSub ? fill(q.t, a, b) : '“' + fill(q.t, a, b) + '”') + '</div>' + body + '</div>' + hostBar();
   }
   const hostBar = () => (S.role === 'host' ? '<div class="row"><button data-a="skip">New question</button><button data-a="reveal">Reveal now</button></div><div class="gap"></div><button class="ghost btn" data-a="endgame" style="color:#fff">End game now</button>' : '') + '<button class="ghost btn" data-a="leave" style="color:#fff">Leave room</button>';
 
@@ -562,10 +603,10 @@
         $('#lv-settings').innerHTML = '<h3>Question levels</h3><p class="small" style="margin:4px 0 10px">Pick any mix.</p><div class="lv">' +
           window.LEVELS.map(l => '<button data-a="lvl" data-l="' + l[0] + '" class="' + (st.lv[l[0]] ? 'on' : '') + '">' + (A[l[0]] ? '<span class="lvart">' + A[l[0]] + '</span>' : '') + '<span style="flex:1"><b>' + esc(l[1]) + '</b><span class="d">' + esc(l[2]) + '</span></span><span class="box">' + (st.lv[l[0]] ? '✓' : '') + '</span></button>').join('') + '</div>' +
           '<div class="gap"></div><label>Order</label><div class="chips"><button class="chip' + (st.ramp ? ' on' : '') + '" data-a="ramp" data-v="1">Start easy, then ramp up</button><button class="chip' + (!st.ramp ? ' on' : '') + '" data-a="ramp" data-v="0">Mix them all</button></div>' +
-          (couplesOf(p).length >= 2 ? '<div class="gap"></div><label>Mixed couples bonus</label><div class="chips"><button class="chip' + (st.mix ? ' on' : '') + '" data-a="mix" data-v="1">On: every 4th question you guess for someone else\'s spouse</button><button class="chip' + (!st.mix ? ' on' : '') + '" data-a="mix" data-v="0">Off</button></div>' : '') + '<div class="gap"></div><label>Questions each</label><div class="chips">' + [3, 5, 8, 10].map(n => '<button class="chip' + (st.per === n ? ' on' : '') + '" data-a="per" data-v="' + n + '">' + n + ' each (' + n * 2 + ' total)</button>').join('') + '</div>';
+          (couplesOf(p).length >= 2 ? '<div class="gap"></div><label>Mixed couples bonus</label><div class="chips"><button class="chip' + (st.mix ? ' on' : '') + '" data-a="mix" data-v="1">On: every 4th question you guess for someone else\'s spouse</button><button class="chip' + (!st.mix ? ' on' : '') + '" data-a="mix" data-v="0">Off</button></div>' : '') + '<div class="gap"></div><label>Time per question</label><div class="chips">' + [[10, '10 seconds'], [20, '20 seconds'], [0, 'No timer']].map(([v, t]) => '<button class="chip' + ((st.timer == null ? 10 : st.timer) === v ? ' on' : '') + '" data-a="timer" data-v="' + v + '">' + t + '</button>').join('') + '</div>' + '<div class="gap"></div><label>Questions each</label><div class="chips">' + [3, 5, 8, 10].map(n => '<button class="chip' + (st.per === n ? ' on' : '') + '" data-a="per" data-v="' + n + '">' + n + ' each (' + n * 2 + ' total)</button>').join('') + '</div>';
         $('#lv-custom').innerHTML = p.custom.map(c => '<li><span>' + esc(c.t) + (c.o ? ' <span class="small">(' + esc(c.o.join(', ')) + ')</span>' : '') + '</span><button data-a="delq" data-id="' + esc(c.id) + '">Remove</button></li>').join('');
       } else {
-        $('#lv-settings').innerHTML = '<h3>Game</h3><p style="margin:6px 0 0">' + LV_ORDER.filter(l => st.lv[l]).map(l => esc(LV[l][1])).join(', ') + ' · ' + st.per + ' questions each' + (st.ramp ? ' · starts easy' : '') + (st.mix && couplesOf(p).length >= 2 ? ' · mixed couples bonus' : '') + '</p>' + (st.lv.spicy ? '<p class="small" style="margin:6px 0 0">This room includes Spicy questions for married adults 18 and older. You can skip any of them.</p>' : '');
+        $('#lv-settings').innerHTML = '<h3>Game</h3><p style="margin:6px 0 0">' + LV_ORDER.filter(l => st.lv[l]).map(l => esc(LV[l][1])).join(', ') + ' · ' + st.per + ' questions each' + (st.ramp ? ' · starts easy' : '') + (st.mix && couplesOf(p).length >= 2 ? ' · mixed couples bonus' : '') + ((st.timer == null ? 10 : st.timer) ? ' · ' + (st.timer == null ? 10 : st.timer) + ' seconds per question' : '') + '</p>' + (st.lv.spicy ? '<p class="small" style="margin:6px 0 0">This room includes Spicy questions for married adults 18 and older. You can skip any of them.</p>' : '');
       }
       const cs = couplesOf(p), unp = ids.filter(id => !cs.flat().includes(id));
       $('#lv-start').innerHTML = S.role === 'host'
@@ -627,6 +668,7 @@
       case 'ramp': send({ t: 'settings', s: { ramp: b.dataset.v === '1' } }); break;
       case 'mix': send({ t: 'settings', s: { mix: b.dataset.v === '1' } }); break;
       case 'per': send({ t: 'settings', s: { per: +b.dataset.v } }); break;
+      case 'timer': send({ t: 'settings', s: { timer: +b.dataset.v } }); break;
       case 'addq': {
         const q = $('#cq').value.trim(); if (!q) { toast('Type a question first.'); return; }
         send({ t: 'addq', q, o: $('#co').value }); $('#cq').value = ''; $('#co').value = ''; toast('Question added'); break;
